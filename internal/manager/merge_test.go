@@ -320,3 +320,63 @@ func TestPlanMergeReportsProblems(t *testing.T) {
 		t.Errorf("plan = %+v, want a draft problem with the PR's details", plan)
 	}
 }
+
+// A merged config with no steps would "pass" without testing anything, so
+// the PR isn't merged.
+func TestMergeWithoutStepsDoesntMerge(t *testing.T) {
+	st, target, origin, _ := remoteRepo(t)
+	gh := &fakeGitHub{pr: openPR(t, origin, 4, map[string]string{
+		".cicd.yaml": "name: app\nbranch: main\nremote: origin\nimages: [{repository: example.com/app}]\n"})}
+
+	run, err := Merge(context.Background(), st, target, 4, github.MethodMerge, Options{Runner: &prRunner{}, GitHub: gh})
+	if err == nil || !strings.Contains(err.Error(), "no steps") {
+		t.Fatalf("err = %v, want a refusal naming the missing steps", err)
+	}
+	if len(gh.merges) != 0 {
+		t.Errorf("merged untested: %v", gh.merges)
+	}
+	if got, want := stageList(run), "merge trial:failed"; got != want {
+		t.Errorf("stages = %s, want %s", got, want)
+	}
+}
+
+// The repository's own hooks (here a commit-msg hook that rejects every
+// message) don't run on the trial merge.
+func TestMergeTrialIgnoresRepoHooks(t *testing.T) {
+	st, target, origin, _ := remoteRepo(t)
+	hooks := gitT(t, target.Dir, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
+	for _, h := range []string{"commit-msg", "pre-merge-commit", "post-merge"} {
+		write(t, filepath.Join(hooks, h), "#!/bin/sh\nexit 1\n")
+		if err := os.Chmod(filepath.Join(hooks, h), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gh := &fakeGitHub{pr: openPR(t, origin, 5, nil)}
+
+	if _, err := Merge(context.Background(), st, target, 5, github.MethodMerge, Options{Runner: &prRunner{}, GitHub: gh}); err != nil {
+		t.Fatal(err)
+	}
+	if len(gh.merges) != 1 {
+		t.Errorf("merges = %v, want one", gh.merges)
+	}
+}
+
+// --deploy is refused up front when the merge commit couldn't be deployed
+// afterwards: a release built from the local branch never sees it.
+func TestCheckMergeDeploy(t *testing.T) {
+	_, target, _, _ := remoteRepo(t)
+	withDeploy := "deploy:\n  host: vps\nimages: [{repository: example.com/app}]\n"
+
+	write(t, target.ConfigPath, remoteConfig)
+	if err := CheckMergeDeploy(context.Background(), target); err == nil || !strings.Contains(err.Error(), "no deploy:") {
+		t.Errorf("without deploy: err = %v", err)
+	}
+	write(t, target.ConfigPath, remoteConfig+withDeploy)
+	if err := CheckMergeDeploy(context.Background(), target); err != nil {
+		t.Errorf("fetching origin/main: %v", err)
+	}
+	write(t, target.ConfigPath, strings.Replace(remoteConfig, "remote: origin", "remote: none", 1)+withDeploy)
+	if err := CheckMergeDeploy(context.Background(), target); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "local branch") {
+		t.Errorf("remote: none: err = %v", err)
+	}
+}

@@ -304,7 +304,9 @@ otherwise `dev`. Go only stamps that from a regular checkout — builds from a
   project's GitHub remote (`remote:`, else the one `branch:` tracks, else
   `origin`; the head goes to `refs/j-cicd/pull/<n>`, deleted afterwards),
   merges them in a throwaway worktree (stage `merge trial`), runs the
-  `steps:` of the merged tree's config, and, if they pass and the base
+  `steps:` of the merged tree's config (none fails the trial: nothing
+  would be tested; the repo's git hooks don't run on the trial merge), and,
+  if they pass and the base
   branch is still at the tested commit (`git ls-remote`), runs `gh pr merge
   --match-head-commit <tested head>` (stage `merge github`) and reads the PR
   back to confirm it's `MERGED` (auto-merge or a merge queue leaving it open
@@ -312,8 +314,9 @@ otherwise `dev`. Go only stamps that from a regular checkout — builds from a
   touched; there is no lock, like `check --ref`. Recorded as a run of kind
   `merge` with a `pr` object; merges, like checks, are side runs
   (`store.SideRun`): not a project's latest run, not busy, pruned with
-  checks, but shown in `history`. `--deploy` (needs `branch:` and
-  `deploy:`, checked before merging) then does `deploy` pinned to the merge
+  checks, but shown in `history`. `--deploy` (needs `branch:`, `deploy:`
+  and a release branch fetched from the merge remote, checked before
+  merging by `manager.CheckMergeDeploy`) then does `deploy` pinned to the merge
   commit, and stdout carries the deploy's result. Code:
   `internal/manager/merge.go`, `mergeplan.go`, `internal/github/`.
 - `--brief` (`run`, `deploy`, `rollback`, `check`, `merge`) — stdout is one line on

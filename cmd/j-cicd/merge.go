@@ -67,22 +67,19 @@ func cmdMerge(args []string) error {
 	if err != nil {
 		return jsonFail(err, "", machine)
 	}
-	if *deploy {
-		// Refuse now, not after the PR is already merged.
-		cfg, err := config.Load(target.ConfigPath, "")
-		if err != nil {
-			return jsonFail(&exitError{code: exitConfig, err: fmt.Errorf("load config: %w", err)}, target.Name, machine)
-		}
-		switch {
-		case cfg.Deploy == nil:
-			return jsonFail(usageError(fmt.Errorf("--deploy: %s has no deploy: section", target.Name)), target.Name, machine)
-		case cfg.Branch == "":
-			return jsonFail(usageError(fmt.Errorf("--deploy needs branch: in %s's config, so the merge commit is what gets built", target.Name)), target.Name, machine)
-		}
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if *deploy {
+		// Refuse now, not after the PR is already merged.
+		if err := manager.CheckMergeDeploy(ctx, target); err != nil {
+			var configErr *manager.ConfigError
+			if errors.As(err, &configErr) {
+				err = &exitError{code: exitConfig, err: err}
+			}
+			return jsonFail(err, target.Name, machine)
+		}
+	}
 
 	if *plan {
 		return mergePlan(ctx, target, number, *method, *deploy, *asJSON)

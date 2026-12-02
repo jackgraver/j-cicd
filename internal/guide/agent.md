@@ -115,7 +115,9 @@ of every merge. It:
    (`remote:`, else the one `branch:` tracks, else `origin`) and merges them
    in a throwaway checkout (stage `merge trial`). The project directory,
    its checkout and local branches are never touched, so don't pull first;
-3. runs the `steps:` of the config in the merged tree, like `check`;
+3. runs the `steps:` of the config in the merged tree, like `check` (a
+   merged config with no `steps:` fails the trial with nothing merged:
+   there would be nothing to test);
 4. if they pass, and the base branch is still at the commit it was tested
    against, has GitHub merge the PR, pinned to the tested head commit (stage
    `merge github`). A push to the PR or a merge into the base branch while it
@@ -135,7 +137,8 @@ The run is recorded as kind `merge` with a `pr` object (`number`, `base`,
 `-v` and `--quiet`.
 
 `--deploy` deploys the merge commit straight after, as `j-cicd deploy` would
-(needs `branch:` and `deploy:`; checked before merging). Only use it when the
+(needs `branch:`, `deploy:` and a release branch fetched from the remote
+the PR merges on, not `remote: none`; checked before merging). Only use it when the
 user said to deploy. With it, stdout carries the deploy's result and the
 merge is reported on stderr; a failed deploy after a successful merge leaves
 the PR merged, so fix forward or `rollback`.

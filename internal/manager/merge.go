@@ -78,6 +78,12 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 		start := time.Now()
 		env.onStage(pipeline.KindMerge, mergeStageTrial)
 		prep, err := trialMerge(ctx, snapDir, m, env)
+		if err == nil && len(prep.cfg.Steps) == 0 {
+			// Merging "because nothing failed" would be merging untested.
+			prep.cleanup()
+			err = pipeline.NewStageError(pipeline.KindMerge, mergeStageTrial,
+				fmt.Errorf("the merged config has no steps:, so nothing would be tested before merging PR #%d; nothing was merged", number))
+		}
 		trial := finishStage(env, start, err)
 		if err != nil {
 			return err
@@ -163,6 +169,34 @@ func setupMerge(ctx context.Context, t Target, number int, opts Options) (*merge
 	}
 	m.headRev = short(m.head)
 	return m, nil
+}
+
+// CheckMergeDeploy refuses `merge --deploy` for a project whose merge
+// commit couldn't then be deployed, before the PR is merged: one without
+// deploy: or branch:, or whose release branch is built from the local
+// branch rather than fetched from the remote the PR merges on (the merge
+// commit would not be in its history).
+func CheckMergeDeploy(ctx context.Context, t Target) error {
+	dir, configPath, err := absPaths(t)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(configPath, "")
+	if err != nil {
+		return &ConfigError{Err: err}
+	}
+	switch {
+	case cfg.Deploy == nil:
+		return fmt.Errorf("%w: --deploy: %s has no deploy: section", ErrRefused, t.Name)
+	case cfg.Branch == "":
+		return fmt.Errorf("%w: --deploy needs branch: in %s's config, so the merge commit is what gets built", ErrRefused, t.Name)
+	}
+	if releaseRemote(ctx, dir, cfg.Branch, cfg.Remote) == "" {
+		remote := mergeRemote(ctx, dir, cfg)
+		return fmt.Errorf("%w: --deploy: %s builds its local branch %s rather than fetching %s/%s, so the merge commit wouldn't be in what it deploys: set remote: %s in the config",
+			ErrRefused, t.Name, cfg.Branch, remote, cfg.Branch, remote)
+	}
+	return nil
 }
 
 // mergeRemote is the remote PRs are merged on: config's remote:, else the
@@ -267,10 +301,12 @@ func trialMerge(ctx context.Context, snapDir string, m *mergeSetup, env *runEnv)
 	}
 	// The merge commit only exists in this checkout, so whose name is on it
 	// doesn't matter; setting one means a repo without user.name still works,
-	// and it is never signed (a signing prompt would hang the run).
+	// and it is never signed (a signing prompt would hang the run). The
+	// repository's hooks don't run either: a commit-msg or pre-merge-commit
+	// hook meant for people would fail or alter a merge nobody will push.
 	msg := fmt.Sprintf("j-cicd trial merge of PR #%d into %s", m.pr.Number, m.pr.BaseRefName)
 	if err := gitStream(ctx, snap.dir, env.out, "-c", "user.name=j-cicd", "-c", "user.email=j-cicd@localhost", "-c", "commit.gpgsign=false",
-		"merge", "--no-ff", "--no-edit", "-m", msg, m.head); err != nil {
+		"-c", "core.hooksPath="+os.DevNull, "merge", "--no-ff", "--no-edit", "--no-verify", "-m", msg, m.head); err != nil {
 		cleanup()
 		return nil, pipeline.NewStageError(pipeline.KindMerge, mergeStageTrial,
 			fmt.Errorf("PR #%d doesn't merge cleanly into %s at %s (%v): rebase or merge %s into it first", m.pr.Number, baseName, short(m.base), err, m.pr.BaseRefName))
