@@ -58,6 +58,9 @@ type Options struct {
 	// Runner overrides how commands execute; nil means real processes.
 	// Tests substitute a fake here.
 	Runner pipeline.CommandRunner
+	// GitHub overrides how Merge reads and merges pull requests; nil means
+	// gh, for the repository the project's remote points at.
+	GitHub PullRequests
 }
 
 // ErrBusy means the project already has a run in progress. Two pipelines
@@ -78,9 +81,10 @@ func Busy(st *store.Store, project string) (store.Run, bool, error) {
 		return store.Run{}, false, err
 	}
 	// The lock, not this, is what excludes a second run. Checks of a commit
-	// take none and don't touch what a run builds, so they aren't "busy".
+	// and merges take none and don't touch what a run builds, so they
+	// aren't "busy".
 	for _, r := range runs {
-		if r.Kind == store.KindCheck {
+		if store.SideRun(r.Kind) {
 			continue
 		}
 		if !r.Status.Done() {

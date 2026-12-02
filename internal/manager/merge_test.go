@@ -1,0 +1,322 @@
+package manager
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"j-cicd/internal/github"
+	"j-cicd/internal/pipeline"
+	"j-cicd/internal/store"
+)
+
+const prConfig = "name: app\nbranch: main\nremote: origin\nsteps:\n  - name: test\n    run: make pr-test\n"
+
+// fakeGitHub is one pull request: View reports it, Merge records the merge
+// and marks it merged.
+type fakeGitHub struct {
+	pr       github.PR
+	merges   []string // "method head" per Merge call
+	mergeErr error
+	// queued leaves the PR open after Merge, the way auto-merge does.
+	queued bool
+}
+
+func (f *fakeGitHub) View(ctx context.Context, number int) (github.PR, error) {
+	if number != f.pr.Number {
+		return github.PR{}, errors.New("no such PR")
+	}
+	return f.pr, nil
+}
+
+func (f *fakeGitHub) DefaultBranch(ctx context.Context) (string, error) { return "main", nil }
+
+func (f *fakeGitHub) Merge(ctx context.Context, number int, method, headSHA string) error {
+	f.merges = append(f.merges, method+" "+headSHA)
+	if f.mergeErr != nil {
+		return f.mergeErr
+	}
+	if !f.queued {
+		f.pr.State = "MERGED"
+		f.pr.MergeCommit = &struct {
+			Oid string `json:"oid"`
+		}{Oid: "1234567890abcdef1234567890abcdef12345678"}
+	}
+	return nil
+}
+
+// openPR pushes a branch to origin as pull request number (refs/pull/N/head,
+// as GitHub keeps it), from main as it is on origin now, adding pr.txt and
+// changing the config's step to "make pr-test". It returns the PR as gh
+// would report it.
+func openPR(t *testing.T, origin string, number int, files map[string]string) github.PR {
+	t.Helper()
+	other := filepath.Join(t.TempDir(), "pr")
+	gitT(t, filepath.Dir(other), "clone", "-q", "-b", "main", origin, other)
+	gitT(t, other, "checkout", "-q", "-b", "feature")
+	write(t, filepath.Join(other, ".cicd.yaml"), prConfig)
+	for name, content := range files {
+		write(t, filepath.Join(other, name), content)
+	}
+	gitT(t, other, "add", ".")
+	gitT(t, other, "commit", "-q", "-m", "PR work")
+	gitT(t, other, "push", "-q", "origin", "feature", "HEAD:refs/pull/"+strconv.Itoa(number)+"/head")
+	return github.PR{Number: number, Title: "PR work", State: "OPEN", Mergeable: "MERGEABLE",
+		BaseRefName: "main", HeadRefName: "feature", HeadRefOid: gitT(t, other, "rev-parse", "HEAD")}
+}
+
+// pushToMain adds file to origin's main from a separate clone, touching
+// nothing else (mergeOnOrigin also rewrites the config).
+func pushToMain(t *testing.T, origin, file string) {
+	t.Helper()
+	other := filepath.Join(t.TempDir(), "main")
+	gitT(t, filepath.Dir(other), "clone", "-q", "-b", "main", origin, other)
+	write(t, filepath.Join(other, file), "on main\n")
+	gitT(t, other, "add", ".")
+	gitT(t, other, "commit", "-q", "-m", "main moves on")
+	gitT(t, other, "push", "-q", "origin", "main")
+}
+
+// prRunner is a recordingRunner that calls before on each command and
+// can fail them.
+type prRunner struct {
+	recordingRunner
+	before func()
+	err    error
+}
+
+func (r *prRunner) Run(ctx context.Context, dir, name string, args ...string) error {
+	if r.before != nil {
+		r.before()
+	}
+	_ = r.recordingRunner.Run(ctx, dir, name, args...)
+	return r.err
+}
+
+func (r *prRunner) Output(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	return nil, r.Run(ctx, dir, name, args...)
+}
+
+func stageList(run store.Run) string {
+	var s []string
+	for _, st := range run.Stages {
+		s = append(s, st.Kind+" "+st.Name+":"+st.Status)
+	}
+	return strings.Join(s, ", ")
+}
+
+// The steps run on the PR merged into origin's current main, with the
+// merged config, and only then is the PR merged on GitHub, pinned to the
+// tested head. Nothing local moves.
+func TestMergeTestsTheMergeResultThenMerges(t *testing.T) {
+	st, target, origin, mainRev := remoteRepo(t)
+	pr := openPR(t, origin, 7, map[string]string{"pr.txt": "from the PR\n"})
+	pushToMain(t, origin, "merged.txt") // main moves on after the PR branched
+	gh := &fakeGitHub{pr: pr}
+	rr := &prRunner{}
+
+	run, err := Merge(context.Background(), st, target, 7, github.MethodSquash, Options{Runner: rr, GitHub: gh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := rr.find(t, "sh -c make pr-test")
+	files := strings.Join(step.files, " ")
+	if !strings.Contains(files, "pr.txt") || !strings.Contains(files, "merged.txt") {
+		t.Errorf("trial merge held %v, want the PR's files and origin main's", step.files)
+	}
+	if len(gh.merges) != 1 || gh.merges[0] != "squash "+pr.HeadRefOid {
+		t.Errorf("merges = %v, want one squash of %s", gh.merges, pr.HeadRefOid)
+	}
+	if run.Kind != store.KindMerge || run.Status != store.StatusSuccess || run.PR == nil || !run.PR.Merged ||
+		run.PR.MergeCommit == "" || run.PR.Head != pr.HeadRefOid || run.Revision != pr.HeadRefOid[:12] {
+		t.Errorf("run = %+v pr %+v", run, run.PR)
+	}
+	if got, want := stageList(run), "merge trial:ok, step test:ok, merge github:ok"; got != want {
+		t.Errorf("stages = %s, want %s", got, want)
+	}
+	if got := gitT(t, target.Dir, "rev-parse", "--short=12", "main"); got != mainRev {
+		t.Errorf("local main moved to %s", got)
+	}
+	if out := gitT(t, target.Dir, "for-each-ref", "refs/j-cicd"); out != "" {
+		t.Errorf("PR ref left behind: %s", out)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(st.Root(), "snapshots")); len(entries) != 0 {
+		t.Errorf("snapshot left behind: %v", entries)
+	}
+}
+
+func TestMergeFailingStepsDontMerge(t *testing.T) {
+	st, target, origin, _ := remoteRepo(t)
+	gh := &fakeGitHub{pr: openPR(t, origin, 3, nil)}
+	rr := &prRunner{err: errors.New("exit status 1")}
+
+	run, err := Merge(context.Background(), st, target, 3, github.MethodMerge, Options{Runner: rr, GitHub: gh})
+	if err == nil {
+		t.Fatal("merge passed with failing steps")
+	}
+	if len(gh.merges) != 0 {
+		t.Errorf("merged anyway: %v", gh.merges)
+	}
+	if run.Status != store.StatusFailed || run.PR.Merged || run.Failure == nil || run.Failure.Kind != pipeline.KindStep {
+		t.Errorf("run = %+v failure %+v", run, run.Failure)
+	}
+	if got, want := stageList(run), "merge trial:ok, step test:failed"; got != want {
+		t.Errorf("stages = %s, want %s", got, want)
+	}
+}
+
+func TestMergeConflictFailsTrial(t *testing.T) {
+	st, target, origin, _ := remoteRepo(t)
+	gh := &fakeGitHub{pr: openPR(t, origin, 4, map[string]string{"merged.txt": "the PR's version\n"})}
+	mergeOnOrigin(t, origin) // writes merged.txt differently on main
+	rr := &prRunner{}
+
+	run, err := Merge(context.Background(), st, target, 4, github.MethodMerge, Options{Runner: rr, GitHub: gh})
+	if err == nil || !strings.Contains(err.Error(), "doesn't merge cleanly") {
+		t.Fatalf("err = %v, want a conflict", err)
+	}
+	if len(rr.calls) != 0 || len(gh.merges) != 0 {
+		t.Errorf("ran %v / merged %v after a conflict", rr.calls, gh.merges)
+	}
+	if run.Failure == nil || run.Failure.Kind != pipeline.KindMerge || run.Failure.Stage != "trial" {
+		t.Errorf("failure = %+v", run.Failure)
+	}
+	if !strings.Contains(strings.Join(run.Failure.Tail, "\n"), "CONFLICT") {
+		t.Errorf("tail doesn't show the conflict: %v", run.Failure.Tail)
+	}
+}
+
+// If main moves while the steps run, what passed isn't what would merge.
+func TestMergeRefusesWhenBaseMovedDuringTest(t *testing.T) {
+	st, target, origin, _ := remoteRepo(t)
+	gh := &fakeGitHub{pr: openPR(t, origin, 5, nil)}
+	moved := false
+	rr := &prRunner{before: func() {
+		if !moved {
+			moved = true
+			mergeOnOrigin(t, origin)
+		}
+	}}
+
+	run, err := Merge(context.Background(), st, target, 5, github.MethodMerge, Options{Runner: rr, GitHub: gh})
+	if err == nil || !strings.Contains(err.Error(), "moved") {
+		t.Fatalf("err = %v, want base moved", err)
+	}
+	if len(gh.merges) != 0 {
+		t.Errorf("merged anyway: %v", gh.merges)
+	}
+	if run.Failure == nil || run.Failure.Kind != pipeline.KindMerge || run.Failure.Stage != "github" {
+		t.Errorf("failure = %+v", run.Failure)
+	}
+}
+
+func TestMergeQueuedIsNotMerged(t *testing.T) {
+	st, target, origin, _ := remoteRepo(t)
+	gh := &fakeGitHub{pr: openPR(t, origin, 6, nil), queued: true}
+	run, err := Merge(context.Background(), st, target, 6, github.MethodMerge, Options{Runner: &prRunner{}, GitHub: gh})
+	if err == nil || !strings.Contains(err.Error(), "hasn't merged") {
+		t.Fatalf("err = %v, want not merged", err)
+	}
+	if run.PR.Merged {
+		t.Error("recorded as merged")
+	}
+}
+
+func TestMergeRefusals(t *testing.T) {
+	st, target, origin, _ := remoteRepo(t)
+	base := openPR(t, origin, 2, nil)
+	for name, tc := range map[string]struct {
+		edit func(*github.PR)
+		want string
+	}{
+		"draft":       {func(p *github.PR) { p.IsDraft = true }, "draft"},
+		"closed":      {func(p *github.PR) { p.State = "CLOSED" }, "closed"},
+		"merged":      {func(p *github.PR) { p.State = "MERGED" }, "already merged"},
+		"other base":  {func(p *github.PR) { p.BaseRefName = "develop" }, "merges into develop"},
+		"conflicting": {func(p *github.PR) { p.Mergeable = "CONFLICTING" }, "conflicts"},
+		"fork":        {func(p *github.PR) { p.IsCrossRepository = true }, "comes from a fork"},
+		"head moved":  {func(p *github.PR) { p.HeadRefOid = strings.Repeat("a", 40) }, "head changed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pr := base
+			tc.edit(&pr)
+			gh := &fakeGitHub{pr: pr}
+			run, err := Merge(context.Background(), st, target, 2, github.MethodMerge, Options{Runner: &prRunner{}, GitHub: gh})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if run.ID != "" || len(gh.merges) != 0 {
+				t.Errorf("recorded %q / merged %v", run.ID, gh.merges)
+			}
+			if !errors.Is(err, ErrRefused) {
+				t.Errorf("err isn't ErrRefused: %v", err)
+			}
+		})
+	}
+}
+
+// Without branch: a PR must merge into the repository's default branch.
+func TestMergeWithoutBranchNeedsDefaultBranch(t *testing.T) {
+	st, target, origin, _ := remoteRepo(t)
+	write(t, target.ConfigPath, "name: app\nsteps:\n  - name: test\n    run: make test\n")
+	pr := openPR(t, origin, 8, nil)
+	pr.BaseRefName = "develop"
+	_, err := Merge(context.Background(), st, target, 8, github.MethodMerge, Options{Runner: &prRunner{}, GitHub: &fakeGitHub{pr: pr}})
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "not the default branch main") {
+		t.Fatalf("err = %v, want refused for a non-default base", err)
+	}
+}
+
+func TestPlanMergeShowsMergedStepsAndRunsNothing(t *testing.T) {
+	_, target, origin, _ := remoteRepo(t)
+	pr := openPR(t, origin, 9, map[string]string{"pr.txt": "x\n"})
+	pushToMain(t, origin, "merged.txt")
+	gh := &fakeGitHub{pr: pr}
+
+	plan, err := PlanMerge(context.Background(), target, 9, github.MethodMerge, true, Options{GitHub: gh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Problems) != 0 || !plan.MergesCleanly || plan.Head != pr.HeadRefOid || plan.BaseCommit == "" {
+		t.Errorf("plan = %+v", plan)
+	}
+	if len(plan.Steps) != 1 || plan.Steps[0].Run != "make pr-test" {
+		t.Errorf("steps = %+v, want the merged config's", plan.Steps)
+	}
+	if len(gh.merges) != 0 {
+		t.Errorf("a plan merged: %v", gh.merges)
+	}
+	if out := gitT(t, target.Dir, "for-each-ref", "refs/j-cicd"); out != "" {
+		t.Errorf("PR ref left behind: %s", out)
+	}
+	if d := plan.Describe(); !strings.Contains(d, "step 1:  test: make pr-test") || !strings.Contains(d, "deploy:") {
+		t.Errorf("describe:\n%s", d)
+	}
+}
+
+func TestPlanMergeReportsProblems(t *testing.T) {
+	_, target, origin, _ := remoteRepo(t)
+	pr := openPR(t, origin, 4, map[string]string{"merged.txt": "the PR's version\n"})
+	mergeOnOrigin(t, origin)
+
+	plan, err := PlanMerge(context.Background(), target, 4, github.MethodMerge, false, Options{GitHub: &fakeGitHub{pr: pr}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.MergesCleanly || len(plan.Problems) != 1 || !strings.Contains(plan.Problems[0], "doesn't merge cleanly") {
+		t.Errorf("plan = %+v, want a conflict problem", plan)
+	}
+
+	pr.IsDraft = true
+	plan, err = PlanMerge(context.Background(), target, 4, github.MethodMerge, false, Options{GitHub: &fakeGitHub{pr: pr}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Problems) != 1 || !strings.Contains(plan.Problems[0], "draft") || strings.HasPrefix(plan.Problems[0], "refused") || plan.Title == "" {
+		t.Errorf("plan = %+v, want a draft problem with the PR's details", plan)
+	}
+}

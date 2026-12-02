@@ -105,13 +105,24 @@ func prepareRef(ctx context.Context, snapDir, dir, configPath string, rel *relea
 		}
 	}
 	buildDir := filepath.Join(snap.dir, rel.prefix)
+	cfg, err := committedConfig(dir, configPath, buildDir, rel.revision)
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	return &prepared{dir: buildDir, cfg: cfg, cleanup: cleanup}, nil
+}
+
+// committedConfig loads the config as committed in a checkout whose project
+// directory is buildDir, unless it lives outside the project (--config
+// elsewhere), in which case configPath itself is loaded.
+func committedConfig(dir, configPath, buildDir, revision string) (*config.Config, error) {
 	if inside, err := filepath.Rel(dir, configPath); err == nil && inside != ".." && !strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
 		configPath = filepath.Join(buildDir, inside)
 	}
-	cfg, err := config.Load(configPath, rel.revision)
+	cfg, err := config.Load(configPath, revision)
 	if err != nil {
-		cleanup()
-		return nil, &ConfigError{Err: fmt.Errorf("at %s: %w", rel.revision, err)}
+		return nil, &ConfigError{Err: fmt.Errorf("at %s: %w", revision, err)}
 	}
-	return &prepared{dir: buildDir, cfg: cfg, cleanup: cleanup}, nil
+	return cfg, nil
 }

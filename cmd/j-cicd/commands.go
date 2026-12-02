@@ -40,6 +40,7 @@ Usage:
   j-cicd run [name|dir]        run a pipeline (steps, docker build+push, then deploy)
   j-cicd deploy [name|dir]     plan, then run pinned to the planned commit (one call)
   j-cicd check [name|dir]      run only the steps (no images, push or deploy); --ref checks a commit
+  j-cicd merge [name|dir] <pr> test a PR merged into its base with the steps; merge it on GitHub if they pass
   j-cicd history [name]        list recorded runs, newest first
   j-cicd logs <run-id|name>    print a run's output (a name means its latest run; --stage, --grep, --tail, --plain)
   j-cicd cancel <run-id|name>  stop a run in progress
@@ -53,7 +54,7 @@ Output: at a terminal, run streams everything. Anywhere else (a pipe, a
 script, an agent) it prints one line per stage and, if something fails, the
 last lines of the failing command; -v streams everything, --quiet prints only
 the final status. The full output is always recorded: j-cicd logs <run-id>.
---json (run, rollback, check, deploy, list, history) prints machine-readable
+--json (run, rollback, check, merge, deploy, list, history) prints machine-readable
 results on stdout; --brief prints one line on success and only the failure
 object otherwise; prose and progress always go to stderr. run --plan shows what would
 happen without doing it.
@@ -252,8 +253,15 @@ func cmdDeploy(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	return planAndDeploy(ctx, st, target, parsed)
+}
 
-	plan, err := manager.MakePlan(ctx, st, target, manager.Options{Push: true, Deploy: true, DeployDirty: parsed.deployDirty})
+// planAndDeploy is deploy after flag parsing: plan (pinned to
+// parsed.commit, if set), refuse what the plan says would fail, then run
+// pinned to the planned commit.
+func planAndDeploy(ctx context.Context, st *store.Store, target manager.Target, parsed runArgs) error {
+	machine := parsed.json || parsed.brief
+	plan, err := manager.MakePlan(ctx, st, target, manager.Options{Push: true, Deploy: true, DeployDirty: parsed.deployDirty, Commit: parsed.commit})
 	if err != nil {
 		if configErr := (*manager.ConfigError)(nil); errors.As(err, &configErr) {
 			err = &exitError{code: exitConfig, err: err}
@@ -375,6 +383,13 @@ func reportRun(run store.Run, err error, failed string, asJSON, brief bool, proj
 		}
 		for _, a := range run.Artifacts {
 			log.Printf("  built %s: %s (sha256:%s)", a.Name, a.Path, a.SHA256[:min(12, len(a.SHA256))])
+		}
+		if pr := run.PR; pr != nil {
+			if pr.Merged {
+				log.Printf("  merged PR #%d into %s (%s): %s", pr.Number, pr.Base, pr.Method, pr.MergeCommit)
+			} else {
+				log.Printf("  PR #%d was not merged", pr.Number)
+			}
 		}
 		if run.Deployed {
 			log.Printf("  deployed to %s", run.DeployHost)

@@ -34,9 +34,9 @@ func (s Status) Done() bool { return s != StatusRunning }
 // can't be allowed to grow without bound.
 const DefaultKeepRuns = 50
 
-// DefaultKeepChecks is how many finished check runs per project are kept.
-// They are counted apart from the other runs so a busy feature branch can't
-// prune the deploy history.
+// DefaultKeepChecks is how many finished check and merge runs per project
+// are kept. They are counted apart from the other runs so a busy feature
+// branch can't prune the deploy history.
 const DefaultKeepChecks = 10
 
 // KindRollback marks a run that reverted the project's last deploy
@@ -47,11 +47,21 @@ const KindRollback = "rollback"
 // nothing built into an image, pushed or deployed.
 const KindCheck = "check"
 
+// KindMerge marks a run that tested a pull request merged into its base
+// and, if that passed, merged it on GitHub (`j-cicd merge`).
+const KindMerge = "merge"
+
+// SideRun reports whether a run of kind is beside the project's releases
+// rather than one of them (a check or a merge): it doesn't count as the
+// project's latest run or make it busy, and is pruned apart from releases,
+// so a busy stream of PRs can't hide a failed deploy or prune its history.
+func SideRun(kind string) bool { return kind == KindCheck || kind == KindMerge }
+
 // Run is one recorded pipeline run.
 type Run struct {
 	ID      string `json:"id"`
 	Project string `json:"project"`
-	// Kind is "" for a pipeline run, KindRollback or KindCheck.
+	// Kind is "" for a pipeline run, KindRollback, KindCheck or KindMerge.
 	Kind   string `json:"kind,omitempty"`
 	Dir    string `json:"dir"`
 	Config string `json:"config"`
@@ -72,12 +82,14 @@ type Run struct {
 	// Stages are the pipeline's stages in the order they ran, each with its
 	// outcome and duration. Failure says what stopped a failed run, in
 	// fields a program can read; Error is the same thing as one sentence.
-	Stages     []RunStage  `json:"stages,omitempty"`
-	Failure    *RunFailure `json:"failure,omitempty"`
-	Status     Status      `json:"status"`
-	Error      string      `json:"error,omitempty"`
-	StartedAt  time.Time   `json:"started_at"`
-	FinishedAt time.Time   `json:"finished_at,omitzero"`
+	Stages  []RunStage  `json:"stages,omitempty"`
+	Failure *RunFailure `json:"failure,omitempty"`
+	// PR is the pull request a merge run tested and merged.
+	PR         *RunPR    `json:"pr,omitempty"`
+	Status     Status    `json:"status"`
+	Error      string    `json:"error,omitempty"`
+	StartedAt  time.Time `json:"started_at"`
+	FinishedAt time.Time `json:"finished_at,omitzero"`
 	// PID is the j-cicd process executing the run. It's how a run that
 	// died without finishing is told apart from one still going, and what
 	// a UI signals to cancel it.
@@ -119,6 +131,26 @@ type RunFailure struct {
 	// Tail is the end of the failing stage's output, cleaned of colour
 	// codes and progress-bar redraws, so a reader needn't fetch the log.
 	Tail []string `json:"tail,omitempty"`
+}
+
+// RunPR is the pull request of a merge run: what was tested, and what the
+// merge on GitHub produced.
+type RunPR struct {
+	Number int    `json:"number"`
+	Title  string `json:"title,omitempty"`
+	URL    string `json:"url,omitempty"`
+	// Base is the branch it merges into; BaseCommit is that branch's commit
+	// the trial merge was made on and tested.
+	Base       string `json:"base"`
+	BaseCommit string `json:"base_commit,omitempty"`
+	// Head is the PR's head commit that was tested (and that GitHub must
+	// still have for the merge to go ahead).
+	Head   string `json:"head"`
+	Method string `json:"method"`
+	// Merged is whether GitHub merged it; MergeCommit is the commit that
+	// produced on Base.
+	Merged      bool   `json:"merged"`
+	MergeCommit string `json:"merge_commit,omitempty"`
 }
 
 // RunVerify is a post-deploy check that passed: how many requests it took
@@ -286,8 +318,8 @@ func (s *Store) LastRuns() (map[string]Run, error) {
 	}
 	last := make(map[string]Run)
 	for _, r := range runs {
-		if r.Kind == KindCheck {
-			continue // a passing check must not hide a failed deploy
+		if SideRun(r.Kind) {
+			continue // a passing check or merge must not hide a failed deploy
 		}
 		if _, seen := last[r.Project]; !seen {
 			last[r.Project] = r
@@ -323,7 +355,7 @@ func (s *Store) prune(project string, keep int) error {
 			continue
 		}
 		over := false
-		if r.Kind == KindCheck {
+		if SideRun(r.Kind) {
 			checks++
 			over = checks > DefaultKeepChecks
 		} else {

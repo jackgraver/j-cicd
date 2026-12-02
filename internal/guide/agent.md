@@ -12,8 +12,10 @@ asking the tool over trusting remembered details: `j-cicd run --plan`,
 - Deploy: `j-cicd deploy <name> --brief` plans, then runs pinned to the
   planned commit. To ask the user first, `j-cicd run <name> --plan`.
 - Ask the user before a production deploy unless they already said to deploy.
-- Before merging: `j-cicd check <name> --ref <branch> --brief` runs the
-  config's steps on that branch, nothing else.
+- Merge a PR: `j-cicd merge <name> <pr> --brief` tests the PR merged into its
+  base with the config's steps and merges it on GitHub only if they pass.
+  Never merge with `gh pr merge` or the GitHub UI. `--deploy` then deploys it.
+- To only check a branch: `j-cicd check <name> --ref <branch> --brief`.
 - `--brief` prints one line on success (`ok <name> <rev> deployed verified
   43s`) and only the failure object on failure. Read `failure.tail` first.
 - Failures, `logs`, `history --last`: see "When a run fails". Undo: `rollback`.
@@ -59,7 +61,7 @@ working tree as it is when it starts, so a commit made in between would ship
 in between. A plan problem (dirty tree, no per-commit tag) is reported as
 `error_kind: "refused"`: fix what it names.
 
-`--brief` (on `run`, `deploy`, `rollback`, `check`) keeps the output small: one
+`--brief` (on `run`, `deploy`, `rollback`, `check`, `merge`) keeps the output small: one
 stdout line when the run passes, e.g. `ok simple-track 7b2eed0ec256 deployed
 verified 43s`, and only a failure object (`failure`, `next`, `exit_code`)
 when it doesn't. `--json` is the full record.
@@ -98,6 +100,46 @@ directory as it is on disk, or with `--ref <branch|sha>` against a clean
 checkout of that commit using the config committed there. It is recorded in
 history as a `check` run, and takes `--brief`, `--json` and `-v` like `run`.
 
+## Merging a pull request
+
+Merge PRs with `j-cicd merge <name> <pr-number>`, never `gh pr merge`, the
+GitHub UI or a push to the base branch: it is what keeps the checks in front
+of every merge. It:
+
+1. reads the PR through `gh` (already logged in) and refuses (`error_kind:
+   "refused"`, nothing run) a PR that is closed, merged, a draft,
+   conflicting, from a fork (its steps would run someone else's code on this
+   machine), or aimed at a branch other than the config's `branch:` (the
+   repository's default branch when there is no `branch:`);
+2. fetches the PR's head and its base branch from the project's GitHub remote
+   (`remote:`, else the one `branch:` tracks, else `origin`) and merges them
+   in a throwaway checkout (stage `merge trial`). The project directory,
+   its checkout and local branches are never touched, so don't pull first;
+3. runs the `steps:` of the config in the merged tree, like `check`;
+4. if they pass, and the base branch is still at the commit it was tested
+   against, has GitHub merge the PR, pinned to the tested head commit (stage
+   `merge github`). A push to the PR or a merge into the base branch while it
+   ran fails this stage with nothing merged: run `j-cicd merge` again.
+
+`j-cicd merge <name> <pr> --plan` shows the PR, its head, the base commit,
+whether it merges cleanly and the steps the merged config would run, without
+running or merging anything; a PROBLEM exits 1 (`--json` for an object with
+`problems`, `steps`, `head`, `base_commit`, `merges_cleanly`).
+
+`--method merge|squash|rebase` (default `merge`) picks how GitHub merges.
+GitHub's own rules still apply: if branch protection makes it wait (required
+reviews or checks, a merge queue), the stage fails saying the PR wasn't merged.
+The run is recorded as kind `merge` with a `pr` object (`number`, `base`,
+`base_commit`, `head`, `method`, `merged`, `merge_commit`), and takes
+`--brief` (`ok <name> <head> merged #12 <merge-commit> 40s`), `--json`,
+`-v` and `--quiet`.
+
+`--deploy` deploys the merge commit straight after, as `j-cicd deploy` would
+(needs `branch:` and `deploy:`; checked before merging). Only use it when the
+user said to deploy. With it, stdout carries the deploy's result and the
+merge is reported on stderr; a failed deploy after a successful merge leaves
+the PR merged, so fix forward or `rollback`.
+
 ## Project kinds
 
 - **Image projects** (`images:`): built and pushed to a registry, then the
@@ -115,7 +157,7 @@ history as a `check` run, and takes `--brief`, `--json` and `-v` like `run`.
 `run --json` prints one object even on failure. Read it before the logs:
 
 - `failure` says what stopped the run: `kind` (step, build, push, deploy,
-  verify, docker-check, artifacts, config, cancelled), `stage` (the step or
+  verify, docker-check, artifacts, merge, config, cancelled), `stage` (the step or
   image name), `exit_code`, `timed_out`, and `tail`, the last lines of that
   stage's output with colour codes and progress redraws removed. Often that
   is the whole diagnosis.
@@ -131,7 +173,8 @@ history as a `check` run, and takes `--brief`, `--json` and `-v` like `run`.
   `history <name> --last` (or `--limit N`) keeps it to the latest. `check`
   runs are left out of `history`, `list`, the dashboard and `logs <name>` so
   the latest run is the latest release; `history --checks` includes them and
-  `logs <run-id>` reads one.
+  `logs <run-id>` reads one. `merge` runs are in `history`, but likewise not
+  in `list`, the dashboard or `logs <name>`.
 
 More output, only if the tail isn't enough:
 

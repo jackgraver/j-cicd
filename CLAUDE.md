@@ -290,7 +290,33 @@ otherwise `dev`. Go only stamps that from a regular checkout — builds from a
   project's latest run (`list`, dashboard, `logs <name>`, `history` unless
   `--checks`, busy detection) and are pruned apart from the other runs (10
   kept).
-- `--brief` (`run`, `deploy`, `rollback`, `check`) — stdout is one line on
+- `j-cicd merge [name|project-dir] <pr> [--plan] [--method merge|squash|rebase]
+  [--deploy] [--deploy-dirty] [--config path] [--json] [--brief] [-v]
+  [--quiet]` — merge a GitHub pull request only if the project's steps pass
+  on what the merge would produce. Reads the PR through `gh` (its own login)
+  and refuses (`error_kind: "refused"`, no run recorded) a closed, merged,
+  draft, conflicting or fork PR (its steps would run outside code here), or
+  one whose base isn't the config's `branch:` (else the repository's
+  default branch). `--plan` reports the PR, base commit, whether it merges
+  cleanly (`git merge-tree --write-tree`) and the merged config's steps, with
+  refusals as `problems` (exit 1), and runs nothing (`manager.PlanMerge`).
+  Otherwise fetches the base branch and `refs/pull/<n>/head` from the
+  project's GitHub remote (`remote:`, else the one `branch:` tracks, else
+  `origin`; the head goes to `refs/j-cicd/pull/<n>`, deleted afterwards),
+  merges them in a throwaway worktree (stage `merge trial`), runs the
+  `steps:` of the merged tree's config, and, if they pass and the base
+  branch is still at the tested commit (`git ls-remote`), runs `gh pr merge
+  --match-head-commit <tested head>` (stage `merge github`) and reads the PR
+  back to confirm it's `MERGED` (auto-merge or a merge queue leaving it open
+  fails the run). The project directory and local branches are never
+  touched; there is no lock, like `check --ref`. Recorded as a run of kind
+  `merge` with a `pr` object; merges, like checks, are side runs
+  (`store.SideRun`): not a project's latest run, not busy, pruned with
+  checks, but shown in `history`. `--deploy` (needs `branch:` and
+  `deploy:`, checked before merging) then does `deploy` pinned to the merge
+  commit, and stdout carries the deploy's result. Code:
+  `internal/manager/merge.go`, `mergeplan.go`, `internal/github/`.
+- `--brief` (`run`, `deploy`, `rollback`, `check`, `merge`) — stdout is one line on
   success (`ok <project> <rev> deployed verified 43s`) and, on failure, only a
   failure object (`status`, `id`, `failure`, `exit_code`, `next`, no stages).
   Errors before a run is recorded are the usual `--json` error object.
@@ -364,7 +390,7 @@ output depends on who is reading:
   shows only for a run still going or killed — seconds, `exit_code` of a failing command,
   `timed_out`) and, if it didn't succeed, a `failure`: `kind` (a stage kind —
   step, build, push, artifacts, deploy, verify, docker-check, preflight,
-  rollback — or config, cancelled, run), `stage`, `exit_code`, `timed_out`,
+  rollback, merge — or config, cancelled, run), `stage`, `exit_code`, `timed_out`,
   `message` (the same text as `error`) and `tail`, the failing stage's last
   40 lines cleaned of ANSI codes and progress-bar redraws (for a verify
   failure, the check's attempts, which no command printed). A stage with no
@@ -474,6 +500,8 @@ builds without pushing.
   adoption, rollback (`files.go`) — and their systemd restart and settle
   check (`systemd.go`), per-project JSON state
   (`state.go`), and the `flock` deploy lock (`lock_unix.go`).
+- `internal/github/` — pull requests through the `gh` CLI (view, merge
+  pinned to a head commit); `manager.PullRequests` is the seam tests fake.
 - `internal/detect/` — project inspection: Dockerfile scan, GitHub remote
   and git revision detection (`detect.go`), and the `init` scaffolding built
   on top of it (`starter.go`).
@@ -485,7 +513,7 @@ builds without pushing.
   outcome. Also `Launch` (detached background run) and `Cancel`.
   Every pipeline run, CLI or dashboard, goes through `manager.Run`.
   `plan.go` is `run --plan`; `tail.go` keeps a failed stage's last lines
-  for concise output.
+  for concise output; `check.go` is `check`, `merge.go` is `merge`.
   `snapshot.go` resolves a release `branch:` and manages its worktree
   checkout (plain `git` via `os/exec`, like `detect`: it's repository
   plumbing, not a pipeline command, and its tests use real repos).

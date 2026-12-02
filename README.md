@@ -11,6 +11,7 @@ A self-hosted CI/CD pipeline tool written in Go. One binary on the build host, o
   with recorded history (status, revision, duration, full logs) and an
   interactive dashboard (`j-cicd`)
 - Deploy: hands the pushed digests to `j-cicd-agent` on the VPS over SSH, which rolls them out with docker compose, health-checks them, and rolls back on failure
+- Gated PR merges: `j-cicd merge <name> <pr>` tests a GitHub pull request merged into its base with the project's steps, and merges it (via `gh`) only if they pass and nothing moved in between
 - Binary deploys: projects that ship files (`artifacts:`) get the same treatment — sent by sha256, installed atomically, their systemd unit restarted and watched, rolled back on failure — on a VPS or on this machine (j-cicd installs itself this way)
 
 Install (needs Go and Docker, e.g. `sudo dnf install golang docker-cli`):
@@ -22,6 +23,7 @@ GOBIN=~/.local/bin go install ./cmd/...   # from a checkout; re-run after pullin
 ```sh
 j-cicd add ~/code/my-app      # register (needs a .cicd.yaml; see j-cicd init)
 j-cicd run my-app             # run it from anywhere
+j-cicd merge my-app 12        # test PR #12 merged into main, merge it on GitHub if it passes
 j-cicd history                # what ran, when, and how it went
 j-cicd rollback my-app        # revert the last deploy on the VPS (images, not the database)
 j-cicd guide                  # operating guide for AI agents (version-matched)
