@@ -20,6 +20,9 @@ const (
 	KindDeploy    = "deploy"
 	KindVerify    = "verify"
 	KindRollback  = "rollback"
+	// KindMerge is a pull request's merge: the trial merge a `j-cicd
+	// merge` tests, and the merge on GitHub that follows.
+	KindMerge = "merge"
 )
 
 // Stage statuses.
@@ -66,6 +69,13 @@ func stageErr(kind, stage string, err error, format string, args ...any) *StageE
 	var to *timeoutError
 	e.TimedOut = errors.As(err, &to)
 	return e
+}
+
+// NewStageError attributes err to a stage that runs outside the pipeline
+// (a pull request's merge), so it is recorded and reported like any other
+// stage failure.
+func NewStageError(kind, stage string, err error) *StageError {
+	return stageErr(kind, stage, err, "%s", err.Error())
 }
 
 // timeoutError is a command that outlived its deadline.

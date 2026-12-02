@@ -66,6 +66,11 @@ func Mode(r store.Run) string {
 		return "rollback"
 	case store.KindCheck:
 		return "check"
+	case store.KindMerge:
+		if r.PR != nil {
+			return fmt.Sprintf("merge #%d", r.PR.Number)
+		}
+		return "merge"
 	}
 	if r.Push {
 		return "push"

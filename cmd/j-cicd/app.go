@@ -63,6 +63,8 @@ func appStart(args []string) int {
 		err = cmdDeploy(args[1:])
 	case "check":
 		err = cmdCheck(args[1:])
+	case "merge":
+		err = cmdMerge(args[1:])
 	case "rollback":
 		err = cmdRollback(args[1:])
 	case "add":

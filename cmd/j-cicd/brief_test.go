@@ -21,6 +21,26 @@ func TestBriefLine(t *testing.T) {
 	if got, want := briefLine(r), "ok app - checked 2s"; got != want {
 		t.Errorf("briefLine = %q, want %q", got, want)
 	}
+	r = store.Run{Project: "app", Kind: store.KindMerge, Revision: "abc123", StartedAt: start, FinishedAt: start.Add(40 * time.Second),
+		PR: &store.RunPR{Number: 12, Merged: true, MergeCommit: "1234567890abcdef1234"}}
+	if got, want := briefLine(r), "ok app abc123 merged #12 1234567890ab 40s"; got != want {
+		t.Errorf("briefLine = %q, want %q", got, want)
+	}
+}
+
+func TestMergeRejectsBadArgs(t *testing.T) {
+	for _, args := range [][]string{
+		{},                     // no PR
+		{"app", "12", "extra"}, // too many
+		{"app", "twelve"},      // not a number
+		{"app", "0"},           // not a PR
+		{"app", "12", "--method=fast"},
+		{"app", "12", "--deploy-dirty"}, // without --deploy
+	} {
+		if err := cmdMerge(args); err == nil || exitCodeOf(err) != exitUsage {
+			t.Errorf("merge %q: err = %v, want usage error", args, err)
+		}
+	}
 }
 
 func TestBriefFailureOmitsStages(t *testing.T) {

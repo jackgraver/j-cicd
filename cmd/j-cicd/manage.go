@@ -224,7 +224,7 @@ func cmdHistory(args []string) error {
 }
 
 // findRun resolves a run ID, or a project name meaning its latest run (not
-// counting checks, unless it has only checks).
+// counting checks and merges, unless it has nothing else).
 func findRun(st *store.Store, ref string) (store.Run, error) {
 	r, err := st.GetRun(ref)
 	if !errors.Is(err, store.ErrNotFound) {
@@ -237,9 +237,10 @@ func findRun(st *store.Store, ref string) (store.Run, error) {
 	if len(runs) == 0 {
 		return store.Run{}, fmt.Errorf("no run or project with recorded runs named %q (see j-cicd history)", ref)
 	}
-	// A name means the latest release run; a check is reached by its id.
+	// A name means the latest release run; a check or merge is reached by
+	// its id.
 	for _, r := range runs {
-		if r.Kind != store.KindCheck {
+		if !store.SideRun(r.Kind) {
 			return r, nil
 		}
 	}

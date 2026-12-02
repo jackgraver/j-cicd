@@ -65,7 +65,7 @@ const (
 )
 
 // errRefused wraps the reason a plan says a run would be refused.
-var errRefused = errors.New("refused")
+var errRefused = manager.ErrRefused
 
 // jsonError is what a command prints under --json when no run was
 // recorded, so there is always exactly one object to parse.
@@ -174,6 +174,8 @@ func briefLine(r store.Run) string {
 		words = append(words, "rolled-back")
 	case r.Kind == store.KindCheck:
 		words = append(words, "checked")
+	case r.Kind == store.KindMerge && r.PR != nil:
+		words = append(words, fmt.Sprintf("merged #%d %s", r.PR.Number, shortSHA(r.PR.MergeCommit)))
 	case r.Deployed:
 		words = append(words, "deployed")
 	case len(r.Images) > 0:
@@ -252,4 +254,15 @@ func shellQuote(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// shortSHA is a commit's 12-character form, or "-" for none.
+func shortSHA(sha string) string {
+	switch {
+	case sha == "":
+		return "-"
+	case len(sha) > 12:
+		return sha[:12]
+	}
+	return sha
 }
