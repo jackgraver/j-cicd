@@ -1,0 +1,22 @@
+{
+  "protocol": 2,
+  "request_id": "20261203-101500-ab12cd",
+  "operation": "deploy",
+  "project": "simple-track",
+  "kind": "images",
+  "revision": "7fc0b4b12345",
+  "images": [
+    {
+      "ref": "ghcr.io/jackgraver/st-backend:7fc0b4b12345"
+    },
+    {
+      "ref": "ghcr.io/jackgraver/st-frontend:7fc0b4b12345"
+    }
+  ],
+  "compose_file": {
+    "path": "compose.yaml",
+    "sha256": "fa6ccea1ca4e3a031d9e99f25cc05db803aa9bac642c000ddab14f6d9da54b52",
+    "size": 13
+  },
+  "client_version": "666b9fe"
+}

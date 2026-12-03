@@ -1,0 +1,17 @@
+{
+  "protocol": 2,
+  "request_id": "20261203-102200-9f00aa",
+  "operation": "deploy",
+  "project": "mini-bot",
+  "kind": "files",
+  "revision": "51d2a0e9c3f7",
+  "files": [
+    {
+      "name": "mini-bot",
+      "path": "files/mini-bot",
+      "sha256": "9d74932bdb6f21dc7ab21d6fc5260f474e0d538571fba7a82b74ffe47e6f9a10",
+      "size": 3
+    }
+  ],
+  "client_version": "666b9fe"
+}
