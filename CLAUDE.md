@@ -52,7 +52,8 @@ the VPS over ssh, or on this machine with `deploy.local` (j-cicd installs
 itself into `~/.local/bin` this way). `j-cicd rollback <name>` (or `R` in the
 dashboard) reverts the last deploy by hand — images or files, never the
 database — and is recorded in history as a `rollback` run. See [AGENT.md](AGENT.md) for the
-design and VPS setup. Not yet implemented: the stretch-goal
+design and VPS setup, and [docs/adr/](docs/adr/) for design decisions
+(ADR 0001: the deploy state machine). Not yet implemented: the stretch-goal
 failure-investigation agent.
 
 j-cicd is project-agnostic by design: it takes a project directory and that
@@ -366,7 +367,10 @@ The agent's config is `--config`, else `$J_CICD_AGENT_CONFIG`, else
 Flags work on either side of positional arguments. Unknown flags and stray
 positional arguments are errors rather than being ignored. Exit codes: 0 ok,
 1 pipeline failed, 2 usage error, 3 config could not be loaded — the same
-for both binaries.
+for both binaries. Help (`help`, `help <command>`, `<command> -h`) is
+generated from the command table, grouped (Release, Projects, Runs, Setup),
+and goes to stdout with exit 0; an unknown command is a one-line usage error
+with a did-you-mean.
 
 ## Output and agents
 
@@ -469,21 +473,45 @@ builds without pushing.
 
 - `cmd/j-cicd/` — `package main`: the CLI and nothing else.
   - `main.go` stays minimal: it only calls `appStart()`.
-  - `app.go` owns application startup, dispatches `os.Args` to a
-    subcommand, and is the **only** place that calls `os.Exit` — subcommands
+  - `app.go` owns application startup, hands `os.Args` to the dispatcher,
+    and is the **only** place that calls `os.Exit` — subcommands
     return errors (optionally wrapped in `cli.ExitError` to pick an exit code)
     so deferred cleanup still runs and the future failure-investigation
     agent is reachable after a failure.
-  - `commands.go` — CLI flag parsing per subcommand (`run`, `init`,
-    `version`), and all user-facing reporting for them; `jsonout.go`
-    prints `--json` output (the objects themselves are `internal/report`).
+  - `table.go` — the command table: every subcommand's name, aliases, help
+    group, summary, positionals, which shared flags it takes, its options
+    struct and run function, in help order. Adding a command means adding
+    an entry here (and its run function); dispatch, `-h` and the help text
+    all come from it. Also the help's intro/outro and `newApp`.
+  - `invocation.go` — what every command receives besides its options:
+    the positionals and stdout/stderr (`cli.Call`), the shared flags
+    (`--config`, the output flags, `--plan`; the `shared*` bits), the
+    store, opened on first use, and the output-mode and `--json` error
+    helpers built on them.
+  - `commands.go` — the pipeline subcommands (`run`, `deploy`, `check`,
+    `rollback`, `init`, `version`): each an options struct with `flag:`
+    tags (plus `Validate` where flags interact) and a run function, and
+    the reporting of a finished run. `merge.go` is `merge`, `guide.go` is
+    `guide`, `jsonout.go` reads `--json` out of arguments that didn't parse
+    (the objects themselves are `internal/report`).
 - `cmd/j-cicd-agent/` — `package main` for the VPS agent, same
-  `main.go`/`app.go`/`commands.go` split and the same "only `app.go` exits"
-  rule (so the deploy lock is always released).
-- `internal/cli/` — what both binaries share at the command boundary:
-  argument parsing (flags on either side of positionals), the version
-  fallback, and the exit codes with `ExitError`/`UsageError`/`ExitCode`
-  (`exit.go`).
+  `main.go`/`app.go`/`commands.go` split, the same "only `app.go` exits"
+  rule (so the deploy lock is always released) and the same kind of command
+  table (`table.go`: its commands, the shared `--config` and the
+  invocation that resolves it against `$J_CICD_AGENT_CONFIG`).
+- `internal/cli/` — what both binaries share at the command boundary,
+  generic over each binary's invocation type: the command table
+  (`command.go`: `Command`, `NewCommand`, `Table` — an ordered slice plus
+  a name/alias index that refuses duplicates), `BindFlags` (`flags.go`:
+  reflection over an options struct's `flag:"name,alias" help:"..."
+  value:"..."` tags; bool, string and int, the field's preset value as the
+  default), the dispatcher (`dispatch.go`: `App` — look up, bind shared and
+  own flags, parse with flags on either side of positionals, check the
+  positional count, `Validate`, run; `-h` to stdout with exit 0, usage
+  errors as exit 2 with a `UsageFailed` hook, did-you-mean), the help
+  generated from the table (`help.go`), the version fallback, and the
+  exit codes with `ExitError`/`UsageError`/`ExitCode` (`exit.go`). It
+  writes only to the writers it's given.
 - `internal/execx/` — running external commands: the `CommandRunner` /
   `InputRunner` seam plus the real `exec`-based `ExecRunner`;
   `runner_unix.go` adds process-group cancellation. Both the pipeline and
@@ -590,7 +618,7 @@ builds without pushing.
 `internal/guide/agent.md` is the single source of truth for how an agent
 operates j-cicd. A user-visible change to a command, flag, exit code or
 deploy behaviour updates it in the same commit; `cmd/j-cicd/guide_test.go`
-fails if a subcommand in the usage text or a key flag isn't named in it (in
+fails if a command in the table or a key flag isn't named in it (in
 backticks). That checks names only, so a passing test doesn't mean the
 guide's behaviour descriptions are current — review those by hand.
 

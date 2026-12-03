@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -25,53 +24,6 @@ var version string
 // non-default config without needing flags in a particular place.
 const configEnv = "J_CICD_AGENT_CONFIG"
 
-func printUsage() {
-	fmt.Fprint(os.Stderr, `j-cicd-agent - roll out images pushed by j-cicd on this host
-
-Usage:
-  j-cicd-agent deploy <project> <repo:tag|repo@sha256:...>...
-                                                       deploy images, health-check, roll back on failure
-  j-cicd-agent deploy <project> <name@sha256:...>... [--artifacts-stdin] [--revision rev]
-                                                       install files, restart, check, roll back on failure
-  j-cicd-agent rollback <project>                      revert the last deploy (images only, not the database)
-  j-cicd-agent status [project]                        show what is deployed and what it rolls back to
-  j-cicd-agent version                                 print the version
-
-Config: --config, else $`+configEnv+`, else `+agent.DefaultConfigFile+`.
-`)
-}
-
-// parseArgs parses flags (on either side of the positionals) for a
-// subcommand that only takes --config, and returns the positionals and
-// the config path.
-func parseArgs(name, usage string, args []string) ([]string, string, error) {
-	return parseArgsWith(flag.NewFlagSet(name, flag.ContinueOnError), name, usage, args)
-}
-
-// parseArgsWith is parseArgs for a subcommand with flags of its own,
-// already defined on fs.
-func parseArgsWith(fs *flag.FlagSet, name, usage string, args []string) ([]string, string, error) {
-	configPath := fs.String("config", "", "agent config (default: $"+configEnv+", else "+agent.DefaultConfigFile+")")
-	positional, err := cli.ParseInterleaved(fs, args)
-	if err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintf(os.Stderr, "Usage: j-cicd-agent %s %s [flags]\n\nFlags:\n", name, usage)
-			fs.SetOutput(os.Stderr)
-			fs.PrintDefaults()
-			return nil, "", flag.ErrHelp
-		}
-		return nil, "", cli.UsageError(fmt.Errorf("%w (run \"j-cicd-agent %s -h\" for usage)", err, name))
-	}
-	path := *configPath
-	if path == "" {
-		path = os.Getenv(configEnv)
-	}
-	if path == "" {
-		path = agent.DefaultConfigFile
-	}
-	return positional, path, nil
-}
-
 func loadConfig(path string) (*agent.Config, error) {
 	cfg, err := agent.LoadConfig(path)
 	if err != nil {
@@ -84,54 +36,56 @@ func loadConfig(path string) (*agent.Config, error) {
 // the ssh command line, which the kernel caps at 128 KiB per argument.
 const maxCompose = 64 << 10
 
-func cmdDeploy(args []string) error {
-	fs := flag.NewFlagSet("deploy", flag.ContinueOnError)
-	composeB64 := fs.String("compose-b64", "", "the release's compose file, base64-encoded (sent by j-cicd run)")
-	artifactsStdin := fs.Bool("artifacts-stdin", false, "read the files being deployed from stdin, as a tar (sent by j-cicd run)")
-	revision := fs.String("revision", "", "the revision the files were built from (for the record and check:)")
-	positional, configPath, err := parseArgsWith(fs, "deploy", "<project> <repo:tag|repo@sha256:...|name@sha256:...>...", args)
+// deployOpts is `deploy`'s flags, and the compose file its Validate
+// decoded.
+type deployOpts struct {
+	ComposeB64     string `flag:"compose-b64" value:"base64" help:"the release's compose file, base64-encoded (sent by j-cicd run)"`
+	ArtifactsStdin bool   `flag:"artifacts-stdin" help:"read the files being deployed from stdin, as a tar (sent by j-cicd run)"`
+	Revision       string `flag:"revision" value:"rev" help:"the revision the files were built from (for the record and check:)"`
+
+	compose []byte
+}
+
+// Validate decodes --compose-b64, bounding its size.
+func (o *deployOpts) Validate(*invocation) error {
+	if o.ComposeB64 == "" {
+		return nil
+	}
+	var err error
+	if o.compose, err = base64.StdEncoding.DecodeString(o.ComposeB64); err != nil {
+		return fmt.Errorf("--compose-b64: %w", err)
+	}
+	if len(o.compose) == 0 || len(o.compose) > maxCompose {
+		return fmt.Errorf("--compose-b64: compose file must be 1 byte to %d KiB, got %d bytes", maxCompose>>10, len(o.compose))
+	}
+	return nil
+}
+
+func cmdDeploy(ctx context.Context, inv *invocation, o *deployOpts) error {
+	cfg, err := loadConfig(inv.configPath())
 	if err != nil {
 		return err
 	}
-	if len(positional) < 2 {
-		return cli.UsageError(errors.New("deploy needs a project and at least one repo:tag, repo@sha256:... or name@sha256:... reference"))
-	}
-	var compose []byte
-	if *composeB64 != "" {
-		if compose, err = base64.StdEncoding.DecodeString(*composeB64); err != nil {
-			return cli.UsageError(fmt.Errorf("--compose-b64: %w", err))
-		}
-		if len(compose) == 0 || len(compose) > maxCompose {
-			return cli.UsageError(fmt.Errorf("--compose-b64: compose file must be 1 byte to %d KiB, got %d bytes", maxCompose>>10, len(compose)))
-		}
-	}
-	cfg, err := loadConfig(configPath)
-	if err != nil {
-		return err
-	}
-
-	ctx, stop := deployContext()
-	defer stop()
-
 	a := agent.New(cfg, agent.Options{})
-	proj, err := cfg.Project(positional[0])
+	proj, err := cfg.Project(inv.Args[0])
 	if err != nil {
 		return err
 	}
+	refs := inv.Args[1:]
 	if proj.IsFiles() {
-		if compose != nil {
+		if o.compose != nil {
 			return cli.UsageError(errors.New("--compose-b64 goes with images; project " + proj.Name + " installs files"))
 		}
 		var in io.Reader
-		if *artifactsStdin {
+		if o.ArtifactsStdin {
 			in = os.Stdin
 		}
-		err = a.DeployFiles(ctx, proj.Name, positional[1:], *revision, in)
+		err = a.DeployFiles(ctx, proj.Name, refs, o.Revision, in)
 	} else {
-		if *artifactsStdin || *revision != "" {
+		if o.ArtifactsStdin || o.Revision != "" {
 			return cli.UsageError(errors.New("--artifacts-stdin and --revision go with files; project " + proj.Name + " runs compose services"))
 		}
-		err = a.Deploy(ctx, proj.Name, positional[1:], compose)
+		err = a.Deploy(ctx, proj.Name, refs, o.compose)
 	}
 	if err != nil {
 		return fmt.Errorf("deploy failed: %w", err)
@@ -139,26 +93,21 @@ func cmdDeploy(args []string) error {
 	return nil
 }
 
-func cmdRollback(args []string) error {
-	positional, configPath, err := parseArgs("rollback", "<project>", args)
+func cmdRollback(ctx context.Context, inv *invocation, _ *noOpts) error {
+	cfg, err := loadConfig(inv.configPath())
 	if err != nil {
 		return err
 	}
-	if len(positional) != 1 {
-		return cli.UsageError(errors.New("rollback needs exactly one project"))
-	}
-	cfg, err := loadConfig(configPath)
-	if err != nil {
-		return err
-	}
-	ctx, stop := deployContext()
-	defer stop()
-
 	a := agent.New(cfg, agent.Options{})
-	if err := a.Rollback(ctx, positional[0]); err != nil {
+	if err := a.Rollback(ctx, inv.Args[0]); err != nil {
 		return fmt.Errorf("rollback failed: %w", err)
 	}
 	return nil
+}
+
+func cmdVersion(_ context.Context, inv *invocation, _ *noOpts) error {
+	_, err := fmt.Fprintln(inv.Stdout, "j-cicd-agent", cli.Version(version))
+	return err
 }
 
 // deployContext is the context for anything that changes what's running.
@@ -172,29 +121,22 @@ func deployContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
-func cmdStatus(args []string) error {
-	positional, configPath, err := parseArgs("status", "[project]", args)
-	if err != nil {
-		return err
-	}
-	if len(positional) > 1 {
-		return cli.UsageError(fmt.Errorf("unexpected argument %q", positional[1]))
-	}
-	cfg, err := loadConfig(configPath)
+func cmdStatus(_ context.Context, inv *invocation, _ *noOpts) error {
+	cfg, err := loadConfig(inv.configPath())
 	if err != nil {
 		return err
 	}
 
 	projects := cfg.Projects
-	if len(positional) == 1 {
-		p, err := cfg.Project(positional[0])
+	if len(inv.Args) == 1 {
+		p, err := cfg.Project(inv.Args[0])
 		if err != nil {
 			return cli.UsageError(err)
 		}
 		projects = []agent.Project{*p}
 	}
 
-	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	w := tabwriter.NewWriter(inv.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "PROJECT\tSERVICE/FILE\tCURRENT\tPREVIOUS\tLAST DEPLOY\tLAST RESULT")
 	for _, p := range projects {
 		st, err := agent.LoadState(cfg.StateDir, p.Name)

@@ -1,26 +1,25 @@
 package main
 
 import (
+	"context"
 	"fmt"
-	"os"
 
 	"j-cicd/internal/cli"
 	"j-cicd/internal/guide"
 )
 
+// guideOpts is `guide`'s flags.
+type guideOpts struct {
+	Short bool `flag:"short" help:"print only the summary at the top of the guide"`
+}
+
 // cmdGuide prints the embedded guide for agents operating j-cicd. It goes to
 // stdout because it's data a caller reads, and needs no terminal.
-func cmdGuide(args []string) error {
-	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		fmt.Fprintln(os.Stderr, "Usage: j-cicd guide [--short]\n\nPrint the operating guide for AI agents using j-cicd; --short prints only the summary at its top.")
-		return nil
-	}
+func cmdGuide(_ context.Context, inv *invocation, o *guideOpts) error {
 	text := guide.Text()
-	if len(args) == 1 && args[0] == "--short" {
+	if o.Short {
 		text = guide.Short()
-	} else if len(args) > 0 {
-		return cli.UsageError(fmt.Errorf("guide takes only --short, got %q", args[0]))
 	}
-	fmt.Printf("<!-- j-cicd %s -->\n%s", cli.Version(version), text)
-	return nil
+	_, err := fmt.Fprintf(inv.Stdout, "<!-- j-cicd %s -->\n%s", cli.Version(version), text)
+	return err
 }

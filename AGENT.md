@@ -295,6 +295,9 @@ installs the next. The same goes for the agent on the VPS
 
 ## State
 
+The redesign of this state as a deploy journal, and of the protocol, is
+[ADR 0001](docs/adr/0001-deploy-state-machine.md) (accepted, not yet implemented).
+
 One JSON file per project, `<state_dir>/<project>.json`, written atomically:
 
 ```json

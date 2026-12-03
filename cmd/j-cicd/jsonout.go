@@ -1,38 +1,15 @@
 package main
 
 import (
-	"encoding/json"
-	"os"
 	"strconv"
 	"strings"
-
-	"j-cicd/internal/cli"
-	"j-cicd/internal/report"
 )
 
-// printJSON writes v to stdout as one line of JSON. Stdout carries only
-// data and stderr only prose, so a script can parse the first without
-// filtering the second.
-func printJSON(v any) error {
-	return json.NewEncoder(os.Stdout).Encode(v)
-}
-
-// jsonFail prints err as a --json error object (if asJSON) and returns it,
-// for failures before a run is recorded.
-func jsonFail(err error, project string, asJSON bool) error {
-	if err != nil && asJSON {
-		_ = printJSON(report.ErrorOf(err, cli.ExitCode(err), project))
-	}
-	return err
-}
-
-// hasJSONFlag reports whether args ask for --json, for errors raised while
-// parsing the args themselves.
-func hasJSONFlag(args []string) bool { return hasBoolFlag(args, "json") }
-
-// hasBoolFlag reports whether args set the boolean flag name.
+// hasBoolFlag reports whether args set the boolean flag name. It's for
+// args that failed to parse: the flag package stops at the bad flag, so
+// one given after it was never set, but the caller still asked for it.
 func hasBoolFlag(args []string, want string) bool {
-	asJSON := false
+	set := false
 	for _, a := range args {
 		flagName, ok := strings.CutPrefix(a, "--")
 		if !ok {
@@ -46,12 +23,12 @@ func hasBoolFlag(args []string, want string) bool {
 			continue
 		}
 		if !hasValue {
-			asJSON = true
+			set = true
 		} else if b, err := strconv.ParseBool(value); err == nil {
 			// The flag package accepts any strconv.ParseBool spelling.
-			asJSON = b
+			set = b
 		}
 	}
 	// The last one wins, as it does for the flag package.
-	return asJSON
+	return set
 }
