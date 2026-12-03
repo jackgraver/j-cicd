@@ -413,3 +413,29 @@ func syncDirErr(dir string) error {
 	}
 	return nil
 }
+
+// InProgress reports whether an operation on the project holds its lock
+// right now. With a journal open and the lock free, the operation was
+// interrupted and the next invocation recovers it.
+func InProgress(stateDir, project string) (bool, error) {
+	return lockHeld(filepath.Join(stateDir, project+".lock"))
+}
+
+// RecoveryPlan says, for humans, what recovery will do with a journal
+// left at its phase.
+func (j *Journal) RecoveryPlan() string {
+	switch j.Phase {
+	case PhaseReceived, PhaseStaged:
+		return "nothing live changed: it will be closed as aborted"
+	case PhasePreDeployed:
+		return "nothing live changed: its pre_swap container (if any) will be stopped and it will be closed as aborted"
+	case PhaseApplying, PhaseRollingBack:
+		return "it may have changed what runs: it will be rolled back to the releases it replaced"
+	case PhaseHealthy:
+		return "it passed its health check: it will be committed if it still passes, else rolled back"
+	case PhaseRollbackFailed:
+		return "its rollback failed and needs attention: `j-cicd-agent rollback` retries it, a deploy replaces it"
+	default:
+		return "unknown phase"
+	}
+}

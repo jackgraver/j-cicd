@@ -76,7 +76,11 @@ containers or write its own health logic:
    unknown repository is an *error*, which turns the silent image-name
    mismatch described in [DEPLOY.md](DEPLOY.md) into a loud one.
 2. **Locks the project** (`flock` on `<state_dir>/<project>.lock`), so two
-   runs can't deploy over each other; the second waits.
+   runs can't deploy over each other; the second waits. With the lock
+   held it first **resolves any deploy a crash left unfinished** (see
+   [Interrupted deploys](#interrupted-deploys-and-recovery)), then opens a
+   journal for this one and writes each phase to it *before* the step that
+   follows, so the state file always bounds what can have happened.
 3. **Pulls first**, separately, then resolves each tag to the digest docker
    recorded for it. If the registry or tag is unavailable, nothing has been
    touched and there is nothing to roll back.
@@ -97,12 +101,21 @@ containers or write its own health logic:
    health status), bounded by `health_timeout`. `unhealthy`, `exited`,
    `dead` or `restarting` fail immediately; a service with no healthcheck is
    accepted once `running`, with a warning.
-7. **On failure, rolls back** one step to the last release that passed its
-   health check, using the same pull/up/health sequence. It never retries the
-   failed release and never chains rollbacks. If the rollback fails too, or
-   there is no previous release (first deploy), it says so in capitals and
-   exits non-zero — an agent that keeps trying to fix production unattended
-   is worse than one that stops.
+7. **Commits**: one atomic write records the new releases as current (the
+   ones they replaced as previous), the deploy as `last_change` (what a
+   rollback reverts) and its result as `last`, and closes the journal.
+8. **On failure, rolls back** one step to the last release that passed its
+   health check, using the same pull/up/health sequence, with a fresh time
+   budget even if the deploy was cancelled. It never retries the failed
+   release and never chains rollbacks. If the rollback fails too, or there
+   is no previous release (first deploy), it says so in capitals and exits
+   non-zero, and a failed rollback leaves its journal open for an operator
+   — an agent that keeps trying to fix production unattended is worse than
+   one that stops.
+
+Images and files projects run this same sequence (one engine,
+`internal/agent/engine.go`, over a compose or a files target); only the
+target-specific steps differ.
 
 ## pre_swap: migrations and the like
 
@@ -133,10 +146,12 @@ database isn't running, the command fails rather than compose starting
 it. Output streams into the deploy log like every other command's.
 
 - **Non-zero exit or timeout aborts the deploy with no container
-  changed**, recorded as `pre_swap failed, nothing changed`. On timeout
-  (or Ctrl-C) the container is stopped with `docker stop -t 30` (SIGTERM,
-  then SIGKILL), since killing the compose client alone leaves it running;
-  `docker rm -f` is the fallback if that fails.
+  changed** (outcome `aborted`). On timeout (or Ctrl-C) the container is
+  stopped with `docker stop -t 30` (SIGTERM, then SIGKILL), since killing
+  the compose client alone leaves it running; `docker rm -f` is the
+  fallback if that fails. Its name is written to the journal before it
+  starts, so if the agent itself dies meanwhile, the next invocation stops
+  it the same way.
 - **The command should exit promptly on SIGTERM and cancel what it's
   doing.** Killing it isn't enough: Postgres doesn't notice a client that
   died mid-statement until that statement finishes, so a SIGKILLed
@@ -162,8 +177,10 @@ it. Output streams into the deploy log like every other command's.
 For a problem noticed after a deploy passed its health check:
 `j-cicd rollback <project>` on the build host (or `R` in the dashboard)
 runs `j-cicd-agent rollback <project>` over the same ssh path. The agent
-puts each service **the most recent successful deploy changed** back on
-the release it replaced (services that deploy didn't touch stay put),
+puts each component **the last committed deploy (or rollback) changed** —
+recorded explicitly as `last_change` — back on the release it replaced
+(components that deploy didn't touch stay put; the compose file goes back
+if that deploy changed it),
 through the normal deploy sequence: pull, `pre_deploy` (so it's backed up
 too), up, health check, and an automatic return to the current release if
 the old one doesn't come up healthy. It's recorded in history as a run of
@@ -171,14 +188,25 @@ kind `rollback`. Running it again undoes it, since the release rolled back
 from becomes the previous one; to go further back, deploy an older commit
 tag or digest with `j-cicd-agent deploy`.
 
-**Only images are rolled back, never the database.** If the release being
+If a deploy was **interrupted** (the agent died mid-way), the rollback first
+resolves it, and when that puts the release before the interrupted deploy
+back, it stops there: that *is* the rollback asked for, and going on to
+revert the last committed deploy too would skip a release.
+
+**Only images, the compose file and files are rolled back, never the
+database.** If the release being
 replaced changed the schema, the older binary meets the newer schema. That
 is safe for purely additive changes (new tables, nullable columns) and not
 otherwise; the `pre_deploy` backup is the way back for the rest.
 
-Interrupting a deploy (Ctrl-C on the build host, or the run's timeout) still
-rolls back. A dropped SSH connection doesn't abandon a half-finished rollout:
-the agent ignores SIGHUP/SIGPIPE and finishes (or rolls back) on its own.
+Ctrl-C or SIGTERM *to the agent* cancels a deploy and rolls it back. A
+dropped SSH connection doesn't abandon a half-finished rollout: the agent
+ignores SIGHUP/SIGPIPE and finishes (or rolls back) on its own. Note that
+interrupting the *build host* (Ctrl-C, `j-cicd cancel`, the run's timeout)
+doesn't reach a remote agent at all, so it finishes the deploy; a local
+(`deploy.local`) agent is killed along with the run, and its deploy is
+recovered at the next invocation (ADR 0001, B3/B4; explicit cancellation
+is j-cicd-4's work).
 
 ## Files projects: binaries and systemd services
 
@@ -196,15 +224,17 @@ steps -> artifacts must exist -> sha256 each
 ssh host j-cicd-agent deploy <project>  ────► lock project
     name@sha256:<hex>... --artifacts-stdin     receive the tar, store each file under its hash,
     --revision <commit>   (+ tar on stdin)       refuse any that doesn't hash to its ref
-                                               preflight: in the store, target dir writable,
-                                                 unit known to systemd       (else: nothing changed)
+                                               resolve an interrupted deploy, if any
+                                               preflight: in the store and intact, target dir
+                                                 writable, unit known to systemd (else: nothing changed)
                                                keep what's on disk if the agent didn't put it there
                                                pre_deploy
+                                               journal: applying
                                                install: write beside, fsync, rename over (atomic)
                                                systemctl restart <unit>; must stay active on the
                                                  same main pid, restart counter unchanged, for settle
                                                check: command must exit 0
-                                                 ok     -> record, exit 0
+                                                 ok     -> commit, exit 0
                                                  failed -> put the previous files back, restart,
                                                            settle, check; exit 1
 ```
@@ -223,7 +253,10 @@ ssh host j-cicd-agent deploy <project>  ────► lock project
 - **Even the first deploy can be undone.** A file at the target path that
   the agent didn't install (what was there before the first deploy, or a
   hand-copied hotfix since) is stored and recorded as the release to roll
-  back to, shown as `untracked` in `status`, instead of being lost.
+  back to, shown as `[adopted]` in `status` (`origin: adopted` in the
+  state), instead of being lost. A crash mid-install is *not* drift: the
+  journal says the agent was installing, so recovery puts the previous
+  files back before this check ever looks.
 - **"Active" is not "healthy".** A service that crashes on start is
   restarted by systemd and reads `active` again a second later. After its
   restart the unit must stay active on one main PID, with `NRestarts`
@@ -293,36 +326,91 @@ installs the next. The same goes for the agent on the VPS
 (`.cicd-vps-agent.yaml`): copy it by hand once, and from then on
 `j-cicd run j-cicd-vps-agent` has the running agent replace itself.
 
+## Interrupted deploys and recovery
+
+The design is [ADR 0001](docs/adr/0001-deploy-state-machine.md). Every
+point where the agent can die (OOM, `kill -9`, a reboot, a killed local
+deploy) has a defined recovery, because the journal records how far the
+deploy got before each step starts. The next invocation that takes the
+lock — `deploy`, `rollback` or `recover` — resolves it first:
+
+| Journal phase | What may have happened | Recovery |
+|---|---|---|
+| `received`, `staged` | nothing live changed | closed as `aborted` |
+| `pre_deployed` | `pre_deploy` ran; a `pre_swap` container may still run | stop that container, `aborted` |
+| `applying` | some or all components may be on the new release | put the previous releases back, health-check them: `rolled_back` (or `rollback_failed`) |
+| `healthy` | the new release passed its full health check; only the commit is missing | check it once more: commit if it passes, else roll back |
+| `rolling_back` | a rollback was under way | run it again (it's idempotent) |
+| `rollback_failed` | a rollback failed | never retried unattended: `rollback` retries it once, a `deploy` replaces it (a forward fix), `recover` only reports it |
+
+A deploy is never rolled *forward* from `applying` on the strength of one
+check at recovery time; it is from `healthy`, where only the bookkeeping
+was missing.
+
+- `j-cicd-agent status` shows an unfinished operation: **IN PROGRESS** if
+  its lock is held (with pid and phase), **INTERRUPTED** if not (with what
+  recovery will do), or **ROLLBACK FAILED**. It never writes anything.
+- `j-cicd-agent recover <project>` (or `--all`) resolves interrupted
+  deploys without starting a new one. It exits non-zero only when
+  something still needs an operator.
+- **Boot-time recovery** (optional): `contrib/j-cicd-agent-recover.service`
+  is a oneshot system unit that runs `j-cicd-agent recover --all` after
+  `docker.service`, so a deploy a reboot interrupted is resolved at boot
+  rather than at the next deploy. Set its `User=` and paths to the agent's
+  and `systemctl enable` it. Without it nothing is lost: the journal stays
+  open and `status` shows it.
+- `pre_deploy` must be safe to interrupt: a backup killed half-way is left
+  for the hook to cope with, as before.
+
 ## State
 
-The redesign of this state as a deploy journal, and of the protocol, is
-[ADR 0001](docs/adr/0001-deploy-state-machine.md) (accepted, not yet implemented).
-
-One JSON file per project, `<state_dir>/<project>.json`, written atomically:
+One JSON file per project, `<state_dir>/<project>.json`, replaced
+atomically (temp file, fsync, rename, fsync of the directory) on every
+phase:
 
 ```json
 {
-  "services": {
+  "version": 2,
+  "components": {
     "backend": {
-      "repository": "ghcr.io/jackgraver/st-backend",
-      "current": "ghcr.io/jackgraver/st-backend@sha256:c40f...",
-      "current_tag": "7fc0b4b12345",
-      "current_since": "2026-11-15T22:57:19Z",
-      "previous": "ghcr.io/jackgraver/st-backend@sha256:9a1f...",
-      "previous_tag": "51d2a0e9c3f7",
-      "last_attempt": "ghcr.io/jackgraver/st-backend:7fc0b4b12345",
-      "last_deploy": "2026-11-15T22:57:19Z",
-      "last_result": "healthy"
+      "current":  {"ref": "ghcr.io/jackgraver/st-backend@sha256:c40f...", "tag": "7fc0b4b12345", "since": "2026-11-15T22:57:19Z", "origin": "deployed"},
+      "previous": {"ref": "ghcr.io/jackgraver/st-backend@sha256:9a1f...", "tag": "51d2a0e9c3f7"}
+    },
+    "compose-file": {
+      "current":  {"ref": "sha256:3f2a...", "since": "2026-11-15T22:57:19Z", "origin": "deployed"},
+      "previous": {"ref": ""}
     }
-  }
+  },
+  "last_change": {"request_id": "...", "operation": "deploy", "changes": [
+    {"component": "backend", "from": {"ref": "...@sha256:9a1f...", "tag": "51d2a0e9c3f7"}, "to": {"ref": "...@sha256:c40f...", "tag": "7fc0b4b12345"}}
+  ]},
+  "last": {"request_id": "...", "operation": "deploy", "outcome": "committed", "phase_reached": "healthy", "finished": "2026-11-15T22:57:19Z"},
+  "journal": null
 }
 ```
 
-`current` is the last release that passed its health check: what should be
-running, and the next rollback target. `current_since` is when it was
-deployed: the services sharing the latest one are what a manual rollback
-reverts. `j-cicd-agent status` prints this,
-showing each release as its commit tag plus a short digest.
+A *component* is a compose service, a file, or the project's compose file
+(`compose-file`; `""` is the file named in the agent config). `current` is
+the last release that passed its health check (or was adopted from disk):
+what runs, and what the next deploy replaces. `previous` is always a former
+`current`, so a release that was only attempted is never a rollback target.
+`last_change` is what `rollback` reverts; `last` is how the last operation
+ended (`committed`, `nothing_to_do`, `aborted`, `rolled_back`,
+`failed_in_place`, `rollback_failed`, `uncommitted`); `journal` is the
+operation in progress, or one that was interrupted. `j-cicd-agent status`
+prints all of it, showing each release as its commit tag plus a short
+digest.
+
+**Upgrading from the v1 format** (`services:` with `current_tag`,
+`last_result`, ...) needs nothing: a v1 file is read and migrated in
+memory, `last_change` is inferred by v1's own rule (the services, and the
+compose file, sharing the latest `current_since`), so the first rollback
+after the upgrade does what it would have done before. The next deploy,
+rollback or recovery writes v2, first keeping the old file as
+`<project>.json.v1`. `status` reads either and writes neither. An agent
+that finds a state version newer than it knows refuses to act rather
+than guess at a journal it can't read (this matters if a files rollback
+puts an older agent in place).
 
 ## Setup
 
@@ -351,6 +439,7 @@ showing each release as its commit tag plus a short digest.
        env_file: /opt/simple-track/.env   # optional, passed as --env-file
        health_timeout: 90s            # default 90s; ~ start_period + interval × retries + slack
        timeout: 15m                   # default 15m; bounds pull + up + health wait
+                                      # (a rollback, and recovery, get a fresh 15m)
        pre_deploy: /usr/local/bin/backup-db  # optional; sh -c from the compose dir, before
                                       # containers change; non-zero exit cancels the deploy
        pre_swap:                      # optional; see "pre_swap" above

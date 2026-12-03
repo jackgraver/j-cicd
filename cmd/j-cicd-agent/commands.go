@@ -219,6 +219,9 @@ func cmdStatus(_ context.Context, inv *invocation, _ *noOpts) error {
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", p.Name, name, release(c.Current), release(c.Previous), since)
 		}
+		if j := st.Journal; j != nil {
+			notes = append(notes, journalNotes(cfg.StateDir, p.Name, j)...)
+		}
 		if l := st.Last; l != nil {
 			line := fmt.Sprintf("%s: last %s %s", p.Name, l.Operation, l.Outcome)
 			if !l.Finished.IsZero() {
@@ -237,6 +240,33 @@ func cmdStatus(_ context.Context, inv *invocation, _ *noOpts) error {
 		fmt.Fprintln(inv.Stdout, n)
 	}
 	return nil
+}
+
+// journalNotes describes an unfinished operation: in progress (its lock
+// is held), interrupted (it isn't), or stopped by a failed rollback.
+func journalNotes(stateDir, project string, j *agent.Journal) []string {
+	what := fmt.Sprintf("%s: %s %s", project, j.Operation, j.RequestID)
+	busy, err := agent.InProgress(stateDir, project)
+	var head string
+	switch {
+	case err != nil:
+		head = fmt.Sprintf("%s at %s (can't tell whether it is still running: %v)", what, j.Phase, err)
+	case busy:
+		head = fmt.Sprintf("%s IN PROGRESS at %s (pid %d, started %s)", what, j.Phase, j.PID, j.Started.Format("2006-01-02 15:04:05Z"))
+	case j.Phase == agent.PhaseRollbackFailed:
+		head = fmt.Sprintf("%s ROLLBACK FAILED (failed at %s): %s", what, j.FailedPhase, j.RecoveryPlan())
+	default:
+		head = fmt.Sprintf("%s INTERRUPTED at %s (pid %d, started %s); the next deploy, rollback or `j-cicd-agent recover %s` resolves it: %s",
+			what, j.Phase, j.PID, j.Started.Format("2006-01-02 15:04:05Z"), project, j.RecoveryPlan())
+	}
+	notes := []string{head}
+	for _, c := range j.Changes {
+		notes = append(notes, fmt.Sprintf("  %s: %s -> %s", c.Component, release(c.From), c.To.Label()))
+	}
+	if j.Error != "" {
+		notes = append(notes, "  error: "+j.Error)
+	}
+	return notes
 }
 
 // release shows a recorded release as its tag (the commit, normally)
