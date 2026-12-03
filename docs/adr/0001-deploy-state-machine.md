@@ -244,7 +244,7 @@ special handling:
   the way out when `from` can't come back (an image pruned from the
   registry, a migrated schema). It starts from committed state, and its
   `from` is the last committed release. Both report the open
-  `rollback_failed` in their Result. (See open question 1.)
+  `rollback_failed` in their Result.
 
 `status` doesn't take the lock. It reads the journal and probes the lock
 with `LOCK_NB`. If the lock is held, the operation is **in progress**
@@ -810,10 +810,11 @@ things moving again. AGENT.md documents this once, in j-cicd-4.
   fastest path.
 - A `hello` round trip (about one ssh connection) is added to every
   deploying run's preflight.
-- Recovery happens at the next invocation, not at boot. Between a VPS
-  reboot and the next invocation, an interrupted deploy's containers or
-  files stay as they are (I2 still holds, because the journal is open).
-  `status` shows it.
+- Recovery happens at the next invocation, and also at boot: a oneshot
+  systemd unit runs `j-cicd-agent recover --all` after `docker.service`,
+  so a deploy interrupted by a VPS reboot is resolved without waiting for
+  the next deploy. The unit is optional hardening; without it, I2 still
+  holds (the journal is open) and `status` shows the interrupted deploy.
 
 **Corrections to existing docs.** Both are fixed when j-cicd-3/4 land.
 AGENT.md says interrupting a deploy from the build host still rolls back.
@@ -833,8 +834,7 @@ which is true of the file but not durable across power loss (S2, S3).
   to keep alive, another port or socket to secure, and another place to
   enforce auth that ssh already provides. Instead, recovery at the next
   invocation is enough for I2, and a boot-time `j-cicd-agent recover
-  --all` oneshot unit can be added later without changing the design
-  (open question 2).
+  --all` oneshot unit gives the boot-time benefit without a daemon.
 - **An append-only journal file** (a WAL with replay and compaction)
   alongside the state. The state is a few KB, so rewriting it whole on
   every phase is cheap. A single file with a single rename commits the
@@ -874,14 +874,17 @@ which is true of the file but not durable across power loss (S2, S3).
   upgrade. Supporting both versions would double the surface this ADR is
   trying to shrink.
 
-## Open questions
+## Decisions on the open questions
 
-1. **What may run while a `rollback_failed` journal is open?** This ADR
-   allows a `deploy` (a forward fix) and lets `rollback` retry the revert
-   once. The stricter alternative refuses deploys until an operator runs
-   `rollback` or a `resolve` command.
-2. **Should a boot-time `recover --all` unit be added?** It would close
-   the window between a VPS reboot and the next invocation.
-3. **Is the `cancel` subcommand part of j-cicd-4 or a follow-up?** Without
-   it, B3 stays as it is today (the agent finishes on its own), which is
-   safe but doesn't match the documentation.
+Agreed 2026-12-03:
+
+1. **A `deploy` is allowed while a `rollback_failed` journal is open**, as
+   described under Recovery: a forward fix is usually the way out.
+2. **A boot-time `recover --all` oneshot unit is added** (j-cicd-3). It is
+   cheap, and it closes the window between a VPS reboot and the next
+   invocation.
+3. **`cancel` is part of j-cicd-4**, with the transport. Without it B3
+   stays as today: the agent finishes on its own, which is safe but
+   doesn't match the documentation.
+4. **A short `deploy.timeout` warns rather than fails** (B6): the build
+   host raises its wait to the agent's worst case plus a minute.
