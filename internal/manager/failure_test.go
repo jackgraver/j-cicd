@@ -93,21 +93,6 @@ func TestRunLogHasStageMarkers(t *testing.T) {
 	}
 }
 
-func TestCleanLine(t *testing.T) {
-	for in, want := range map[string]string{
-		"plain":                                "plain",
-		"\x1b[1;32mok\x1b[0m done":             "ok done",
-		"a 1%\rb 50%\rc 100%":                  "c 100%",
-		"x\r":                                  "x",
-		"bar\r\x1b[2K":                         "bar",
-		"\x1b]8;;http://x\x07link\x1b]8;;\x07": "link",
-	} {
-		if got := CleanLine(in); got != want {
-			t.Errorf("CleanLine(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 // A run in progress shows the stages it has reached, not only at the end.
 func TestStagesAreSavedWhileTheRunIsGoing(t *testing.T) {
 	st, target := setup(t, twoSteps)
@@ -138,14 +123,4 @@ type hookRunner struct {
 func (h *hookRunner) Run(ctx context.Context, dir, name string, args ...string) error {
 	h.onRun(strings.Join(append([]string{name}, args...), " "))
 	return h.fakeRunner.Run(ctx, dir, name, args...)
-}
-
-func TestStageMarkerText(t *testing.T) {
-	for _, c := range []struct{ kind, name, want string }{
-		{"step", "test", "step test"}, {"artifacts", "artifacts", "artifacts"}, {"preflight", "preflight", "preflight"},
-	} {
-		if got := StageMarkerText(c.kind, c.name); got != c.want {
-			t.Errorf("StageMarkerText(%q, %q) = %q, want %q", c.kind, c.name, got, c.want)
-		}
-	}
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"j-cicd/internal/manager"
+	"j-cicd/internal/runlog"
 	"j-cicd/internal/store"
 )
 
@@ -240,7 +241,7 @@ func failedStageText(r store.Run) string {
 	}
 	for i := len(r.Stages) - 1; i >= 0; i-- {
 		if s := r.Stages[i]; s.Name == f.Stage && s.Status == "failed" {
-			return manager.StageMarkerText(s.Kind, s.Name)
+			return runlog.StageText(s.Kind, s.Name)
 		}
 	}
 	return f.Stage

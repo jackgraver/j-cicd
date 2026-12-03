@@ -19,6 +19,7 @@ import (
 	"j-cicd/internal/config"
 	"j-cicd/internal/detect"
 	"j-cicd/internal/pipeline"
+	"j-cicd/internal/runlog"
 	"j-cicd/internal/store"
 )
 
@@ -288,7 +289,7 @@ func record(ctx context.Context, st *store.Store, r store.Run, opts Options, wha
 	var stageStart time.Time
 	env.onStage = func(kind, name string) {
 		tail.reset()
-		fmt.Fprintf(h.Log, "%s%s ==\n", StageMarker, StageMarkerText(kind, name))
+		runlog.WriteStageMarker(h.Log, kind, name)
 		// Record the stage now, not when the run ends, so history and the
 		// dashboard show a running run's progress. The final list from the
 		// pipeline replaces this one (see recordStages).
@@ -328,20 +329,6 @@ func record(ctx context.Context, st *store.Store, r store.Run, opts Options, wha
 		return h.Run, errors.Join(runErr, err)
 	}
 	return h.Run, runErr
-}
-
-// StageMarker starts the line that marks a stage's start in the run log:
-// "== stage <kind> <name> ==", e.g. "== stage step test ==" or
-// "== stage build app ==".
-const StageMarker = "== stage "
-
-// StageMarkerText is what follows StageMarker for a stage: "<kind> <name>",
-// or just the kind for a stage that has no name of its own (name == kind).
-func StageMarkerText(kind, name string) string {
-	if name == kind || name == "" {
-		return kind
-	}
-	return kind + " " + name
 }
 
 // failureOf describes why a run failed, from the error that stopped it
