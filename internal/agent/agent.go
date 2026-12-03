@@ -85,12 +85,5 @@ func (a *Agent) Deploy(ctx context.Context, projectName string, refs []string, c
 // Only images, the compose file and files are rolled back. Whatever the
 // replaced release did to its database stays done.
 func (a *Agent) Rollback(ctx context.Context, projectName string) error {
-	proj, err := a.cfg.Project(projectName)
-	if err != nil {
-		return err
-	}
-	if proj.IsFiles() {
-		return a.rollbackFiles(ctx, proj)
-	}
 	return a.Do(ctx, Request{Operation: OpRollback, Project: projectName}).Err
 }

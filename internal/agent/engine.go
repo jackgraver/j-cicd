@@ -518,7 +518,7 @@ func (a *Agent) targetFor(proj *Project) (Target, error) {
 		return a.newTarget(proj), nil
 	}
 	if proj.IsFiles() {
-		return nil, fmt.Errorf("project %q installs files (files: in the agent config), so it is deployed with artifacts, not images", proj.Name)
+		return &filesTarget{a: a, proj: proj}, nil
 	}
 	return &composeTarget{a: a, proj: proj}, nil
 }

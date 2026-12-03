@@ -107,9 +107,8 @@ func (a *Agent) checkUnitLoaded(ctx context.Context, u *Unit) error {
 	return nil
 }
 
-// restartUnit restarts the unit and waits for it to settle.
-func (a *Agent) restartUnit(ctx context.Context, proj *Project) error {
-	u := proj.Systemd
+// restartUnit restarts the unit. waitSettled then watches it come up.
+func (a *Agent) restartUnit(ctx context.Context, u *Unit) error {
 	name, argv := a.systemctl(u, true, "restart", u.Unit)
 	a.log.Printf("%s %s", name, strings.Join(argv, " "))
 	if err := a.runner.Run(ctx, "", name, argv...); err != nil {
@@ -117,10 +116,6 @@ func (a *Agent) restartUnit(ctx context.Context, proj *Project) error {
 			return fmt.Errorf("restarting %s: %w (the agent restarts system units with `sudo -n systemctl restart %s`, which needs a NOPASSWD sudoers rule for exactly that command)", u.Unit, err, u.Unit)
 		}
 		return fmt.Errorf("restarting %s: %w", u.Unit, err)
-	}
-	if err := a.waitSettled(ctx, proj); err != nil {
-		a.unitLog(ctx, u)
-		return err
 	}
 	return nil
 }
