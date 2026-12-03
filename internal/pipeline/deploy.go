@@ -243,8 +243,9 @@ func describeRequest(req *protocol.Request) string {
 }
 
 // agentGrace is how long a cancelled call waits for the agent to finish
-// (roll back) before giving up on it: the agent's default deploy budget
-// plus a fresh rollback budget, plus a minute.
+// (roll back) before giving up on it, until the handshake says: the
+// agent's default deploy budget plus a fresh rollback budget, plus a
+// minute.
 const agentGrace = 31 * time.Minute
 
 // transport is how this run reaches the agent: ssh, or the local agent.
@@ -269,6 +270,13 @@ func (p *Pipeline) callAgent(ctx context.Context, cfg *config.Config, tag, shown
 	}
 	p.opts.Logger.Printf("[%s] %s: j-cicd-agent %s", tag, t, shown)
 	timeout := cfg.DeployTimeout(DefaultTimeout)
+	if timeout > 0 && p.agentWait > timeout {
+		timeout = p.agentWait
+	}
+	grace := agentGrace
+	if p.agentGrace > 0 {
+		grace = p.agentGrace
+	}
 	cctx := ctx
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -276,7 +284,7 @@ func (p *Pipeline) callAgent(ctx context.Context, cfg *config.Config, tag, shown
 		defer cancel()
 	}
 	out, err := t.Call(cctx, transport.Call{
-		Args: args, Stdin: stdin, Project: cfg.Deploy.Project, RequestID: requestID, Grace: agentGrace,
+		Args: args, Stdin: stdin, Project: cfg.Deploy.Project, RequestID: requestID, Grace: grace,
 		Logf: func(format string, a ...any) { p.opts.Logger.Printf("["+tag+"] "+format, a...) },
 	})
 	if err != nil && errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
@@ -302,6 +310,9 @@ func (p *Pipeline) rollback(ctx context.Context, cfg *config.Config) error {
 	target := cfg.Deploy.Target()
 	p.stage(KindRollback, target)
 	p.say("rolling back on %s", target)
+	if err := p.handshake(ctx, cfg); err != nil {
+		return stageErr(KindRollback, target, err, "rollback on %s failed: %v", target, err)
+	}
 	req := p.newRequest(cfg, protocol.OpRollback)
 	req.Revision = ""
 	switch {

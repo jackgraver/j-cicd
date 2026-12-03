@@ -99,6 +99,27 @@ func newAgent(cfg *agent.Config) *agent.Agent {
 	return agent.New(cfg, agent.Options{Runner: execx.ExecRunner{Stdout: os.Stderr}})
 }
 
+// cmdHello prints the agent's Hello for a project: the protocol it speaks
+// and its view of the project. j-cicd runs it in a run's preflight.
+func cmdHello(_ context.Context, inv *invocation, _ *noOpts) error {
+	cfg, err := loadConfig(inv.configPath())
+	if err != nil {
+		return err
+	}
+	h, herr := newAgent(cfg).Hello(inv.Args[0], cli.Version(version))
+	data, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(inv.Stdout, "%s\n", data); err != nil {
+		return err
+	}
+	if herr != nil {
+		return cli.UsageError(herr)
+	}
+	return nil
+}
+
 // cmdCancel stops a request in progress, which rolls it back: what j-cicd
 // sends over a second connection when a deploying run is cancelled.
 func cmdCancel(_ context.Context, inv *invocation, _ *noOpts) error {

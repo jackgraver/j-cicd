@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"j-cicd/internal/protocol"
 )
@@ -529,4 +530,61 @@ func (a *Agent) Cancel(project, id string) (bool, error) {
 	}
 	a.log.Printf("sent SIGTERM to pid %d, carrying out request %s of %q", pid, id, project)
 	return true, nil
+}
+
+// Hello is the agent's side of the build host's handshake: the protocol it
+// speaks and its view of the project, so a mismatch fails a run in its
+// preflight rather than after the build. project nil (an unknown name)
+// is answered with no project, and the error.
+func (a *Agent) Hello(project, version string) (*protocol.Hello, error) {
+	h := &protocol.Hello{Protocol: protocol.Version, AgentVersion: version}
+	proj, err := a.cfg.Project(project)
+	if err != nil {
+		return h, err
+	}
+	hp := &protocol.HelloProject{
+		Name: proj.Name, Kind: projectKind(proj), Components: []protocol.HelloComponent{},
+		TimeoutSeconds:       proj.timeout().Seconds(),
+		HealthTimeoutSeconds: proj.healthTimeout().Seconds(),
+	}
+	for _, s := range proj.Services {
+		hp.Components = append(hp.Components, protocol.HelloComponent{Name: s.Name, Repository: s.Repository})
+	}
+	for _, f := range proj.Files {
+		hp.Components = append(hp.Components, protocol.HelloComponent{Name: f.Name})
+	}
+	// A deploy's budget, then a fresh one for its rollback, plus the
+	// grace a timed-out pre_swap gets to stop.
+	worst := 2 * proj.timeout()
+	if proj.PreSwap != nil {
+		worst += preSwapStopGrace + 30*time.Second
+	}
+	hp.WorstCaseSeconds = worst.Seconds()
+	h.Project = hp
+	h.OpenJournal = a.runningRequest(proj.Name)
+	return h, nil
+}
+
+// runningRequest is a request of project in progress, nil if none is.
+func (a *Agent) runningRequest(project string) *protocol.Journal {
+	dir := filepath.Dir(requestPath(a.cfg.StateDir, project, "x"))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".pid")
+		if !ok {
+			continue
+		}
+		probe, cancel := context.WithCancel(context.Background())
+		cancel()
+		unlock, err := lockFile(probe, filepath.Join(dir, e.Name()), func() {})
+		if err == nil {
+			unlock()
+			continue
+		}
+		return &protocol.Journal{RequestID: id, InProgress: true}
+	}
+	return nil
 }

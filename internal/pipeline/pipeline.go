@@ -85,6 +85,10 @@ type Pipeline struct {
 	opts Options
 	// res is what the current Run has produced so far; Run returns it.
 	res Result
+	// agentWait, if longer than deploy.timeout, is how long a call to the
+	// agent may take, and agentGrace how long a cancelled one waits for
+	// the agent to roll back: both from the handshake's budgets.
+	agentWait, agentGrace time.Duration
 	// inspectDocker diagnoses an unreachable Docker daemon. Tests replace
 	// it; the real one probes the local socket.
 	inspectDocker func() dockerDiagnosis
@@ -157,6 +161,9 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 			return stageErr(KindPreflight, KindPreflight, err, "cannot deploy this build: %v", err)
 		}
 		deployRefs = refs
+		if err := p.handshake(ctx, cfg); err != nil {
+			return stageErr(KindPreflight, KindPreflight, err, "cannot deploy this build: %v", err)
+		}
 	}
 
 	if len(cfg.Images) > 0 && !p.opts.StepsOnly {

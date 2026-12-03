@@ -27,7 +27,9 @@ func TestRollbackAsksTheAgentAndIsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.calls) != 1 || r.calls[0].cmd != "ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- deploy@vps /opt/bin/j-cicd-agent 'request'" {
+	// The handshake, then the request.
+	if len(r.calls) != 2 || r.calls[0].cmd != "ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- deploy@vps /opt/bin/j-cicd-agent 'hello' 'app-prod'" ||
+		r.calls[1].cmd != "ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- deploy@vps /opt/bin/j-cicd-agent 'request'" {
 		t.Errorf("commands = %+v", r.calls)
 	}
 	if req, _ := r.agent.Last(); req == nil || req.Operation != protocol.OpRollback || req.Project != "app-prod" || req.RequestID != run.ID {

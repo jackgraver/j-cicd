@@ -49,10 +49,11 @@ func runWith(t *testing.T, runner *fakeRunner, cfg *config.Config, o runOpts) er
 
 var deployAll = runOpts{push: true, deploy: true, revision: rev}
 
+// sshCalls are the ssh commands other than the handshake's hello.
 func sshCalls(calls []string) []string {
 	var out []string
 	for _, c := range calls {
-		if strings.HasPrefix(c, "ssh ") {
+		if strings.HasPrefix(c, "ssh ") && !strings.Contains(c, "'hello'") {
 			out = append(out, c)
 		}
 	}
@@ -206,7 +207,7 @@ func TestDeployNotReachedWhenPushFails(t *testing.T) {
 }
 
 func TestDeployFailureFailsTheRun(t *testing.T) {
-	runner := &fakeRunner{failOn: "ssh "}
+	runner := &fakeRunner{failOn: "'request'"}
 	cfg := deployConfig(t, &config.Deploy{Host: "vps"})
 	err := runWith(t, runner, cfg, deployAll)
 	if err == nil || !strings.Contains(err.Error(), "deploy to vps failed") {

@@ -150,9 +150,8 @@ func TestRollbackLocal(t *testing.T) {
 	if err := p.Rollback(t.Context(), cfg); err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
-	if want := "sh -c j-cicd-agent 'request'"; runner.calls[0] != want {
-		t.Errorf("rollback command = %q, want %q", runner.calls[0], want)
-	}
+	want := []string{"sh -c j-cicd-agent 'hello' 'tool'", "sh -c j-cicd-agent 'request'"}
+	assertCalls(t, runner.calls, want)
 	if req, payload := runner.agent.Last(); req.Operation != protocol.OpRollback || req.Project != "tool" || req.Kind != protocol.KindFiles || len(payload) != 0 {
 		t.Errorf("request = %+v", req)
 	}

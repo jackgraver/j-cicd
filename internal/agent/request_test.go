@@ -341,3 +341,30 @@ func TestServeOutcomes(t *testing.T) {
 		})
 	}
 }
+
+func TestHello(t *testing.T) {
+	cfg := testConfig(t)
+	a := testAgent(cfg, &fakeDocker{})
+	h, err := a.Hello("st", "v9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := h.Project
+	if h.Protocol != protocol.Version || h.AgentVersion != "v9" || p.Kind != protocol.KindImages || len(p.Components) != 2 ||
+		p.Components[1].Repository != "ghcr.io/o/fe" || p.TimeoutSeconds != 900 || p.WorstCaseSeconds != 1800 || h.OpenJournal != nil {
+		t.Errorf("hello = %+v / %+v", h, p)
+	}
+	if h, err := a.Hello("nope", "v9"); err == nil || h.Project != nil || h.Protocol != protocol.Version {
+		t.Errorf("unknown project: %+v, %v", h, err)
+	}
+
+	// A request in progress shows.
+	untrack, err := a.track("st", "run-5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer untrack()
+	if h, _ := a.Hello("st", "v9"); h.OpenJournal == nil || h.OpenJournal.RequestID != "run-5" || !h.OpenJournal.InProgress {
+		t.Errorf("open journal = %+v", h.OpenJournal)
+	}
+}
