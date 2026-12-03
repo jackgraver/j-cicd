@@ -17,6 +17,8 @@ import (
 	"j-cicd/internal/config"
 	"j-cicd/internal/display"
 	"j-cicd/internal/manager"
+	"j-cicd/internal/report"
+	"j-cicd/internal/runlog"
 	"j-cicd/internal/store"
 	"j-cicd/internal/tui"
 )
@@ -38,10 +40,10 @@ func parseFlagsOnly(fs *flag.FlagSet, args []string, usage string, minArgs, maxA
 			fs.PrintDefaults()
 			return nil, flag.ErrHelp
 		}
-		return nil, usageError(fmt.Errorf("%w (run \"j-cicd %s -h\" for usage)", err, fs.Name()))
+		return nil, cli.UsageError(fmt.Errorf("%w (run \"j-cicd %s -h\" for usage)", err, fs.Name()))
 	}
 	if len(positional) < minArgs || len(positional) > maxArgs {
-		return nil, usageError(fmt.Errorf("usage: j-cicd %s %s", fs.Name(), usage))
+		return nil, cli.UsageError(fmt.Errorf("usage: j-cicd %s %s", fs.Name(), usage))
 	}
 	return positional, nil
 }
@@ -68,9 +70,9 @@ func cmdAdd(args []string) error {
 	cfg, err := config.Load(cfgPath, "")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) && *configPath == "" {
-			return &exitError{code: exitConfig, err: fmt.Errorf("%w\n(create one with: j-cicd init %s)", err, dir)}
+			return &cli.ExitError{Code: cli.ExitConfig, Err: fmt.Errorf("%w\n(create one with: j-cicd init %s)", err, dir)}
 		}
-		return &exitError{code: exitConfig, err: err}
+		return &cli.ExitError{Code: cli.ExitConfig, Err: err}
 	}
 
 	projectName := *name
@@ -127,16 +129,16 @@ func cmdList(args []string) error {
 	}
 	if *asJSON {
 		type jsonProject struct {
-			Name    string   `json:"name"`
-			Dir     string   `json:"dir"`
-			Config  string   `json:"config,omitempty"`
-			LastRun *jsonRun `json:"last_run"`
+			Name    string      `json:"name"`
+			Dir     string      `json:"dir"`
+			Config  string      `json:"config,omitempty"`
+			LastRun *report.Run `json:"last_run"`
 		}
 		out := make([]jsonProject, 0, len(projects))
 		for _, p := range projects {
 			jp := jsonProject{Name: p.Name, Dir: p.Dir, Config: p.Config}
 			if r, ok := last[p.Name]; ok {
-				jr := toJSONRun(r)
+				jr := report.RunOf(r)
 				jp.LastRun = &jr
 			}
 			out = append(out, jp)
@@ -181,7 +183,7 @@ func cmdHistory(args []string) error {
 		set := false
 		fs.Visit(func(f *flag.Flag) { set = set || f.Name == "n" || f.Name == "limit" })
 		if set {
-			return usageError(errors.New("--last can't be combined with -n or --limit"))
+			return cli.UsageError(errors.New("--last can't be combined with -n or --limit"))
 		}
 		*limit = 1
 	}
@@ -204,7 +206,7 @@ func cmdHistory(args []string) error {
 		runs = runs[:*limit]
 	}
 	if *asJSON {
-		return printJSON(toJSONRuns(runs))
+		return printJSON(report.RunsOf(runs))
 	}
 	if len(runs) == 0 {
 		log.Printf("no runs recorded yet")
@@ -260,14 +262,14 @@ func cmdLogs(args []string) error {
 	if err != nil {
 		return err
 	}
-	filter := logFilter{plain: (*plain || !isTerminal(os.Stdout)) && !*raw, stage: *stage, tail: *tail, context: *ctxLines}
+	filter := runlog.Filter{Plain: (*plain || !isTerminal(os.Stdout)) && !*raw, Stage: *stage, Tail: *tail, Context: *ctxLines}
 	if *grep != "" {
-		if filter.grep, err = regexp.Compile(*grep); err != nil {
-			return usageError(fmt.Errorf("--grep: %w", err))
+		if filter.Grep, err = regexp.Compile(*grep); err != nil {
+			return cli.UsageError(fmt.Errorf("--grep: %w", err))
 		}
 	}
-	if *follow && (filter.stage != "" || filter.grep != nil) {
-		return usageError(errors.New("-f can't be combined with --stage or --grep"))
+	if *follow && (filter.Stage != "" || filter.Grep != nil) {
+		return cli.UsageError(errors.New("-f can't be combined with --stage or --grep"))
 	}
 	st, err := openStore()
 	if err != nil {
@@ -288,7 +290,7 @@ func cmdLogs(args []string) error {
 		if err != nil {
 			return err
 		}
-		out, err := filter.apply(data)
+		out, err := filter.Apply(data)
 		if err != nil {
 			return err
 		}

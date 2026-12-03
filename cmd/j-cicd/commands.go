@@ -13,10 +13,12 @@ import (
 	"strings"
 	"syscall"
 
+	"j-cicd/internal/cli"
 	"j-cicd/internal/config"
 	"j-cicd/internal/detect"
 	"j-cicd/internal/display"
 	"j-cicd/internal/manager"
+	"j-cicd/internal/report"
 	"j-cicd/internal/store"
 )
 
@@ -150,7 +152,7 @@ func cmdRun(args []string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
 		}
-		return jsonFail(usageError(err), "", hasJSONFlag(args) || hasBoolFlag(args, "brief"))
+		return jsonFail(cli.UsageError(err), "", hasJSONFlag(args) || hasBoolFlag(args, "brief"))
 	}
 	return runParsed(parsed)
 }
@@ -198,7 +200,7 @@ func cmdCheck(args []string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
 		}
-		return jsonFail(usageError(err), "", hasJSONFlag(args) || hasBoolFlag(args, "brief"))
+		return jsonFail(cli.UsageError(err), "", hasJSONFlag(args) || hasBoolFlag(args, "brief"))
 	}
 	parsed := runArgs{projectDir: dir, configPath: *configPath}
 	parsed.defaultPaths()
@@ -231,16 +233,16 @@ func cmdDeploy(args []string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
 		}
-		return jsonFail(usageError(err), "", hasJSONFlag(args) || hasBoolFlag(args, "brief"))
+		return jsonFail(cli.UsageError(err), "", hasJSONFlag(args) || hasBoolFlag(args, "brief"))
 	}
 	machine := parsed.json || parsed.brief
 	switch {
 	case parsed.plan:
-		return jsonFail(usageError(errors.New("deploy always plans first; use `run --plan` to only look")), "", machine)
+		return jsonFail(cli.UsageError(errors.New("deploy always plans first; use `run --plan` to only look")), "", machine)
 	case parsed.commit != "":
-		return jsonFail(usageError(errors.New("deploy pins the commit itself; use `run --commit` to choose one")), "", machine)
+		return jsonFail(cli.UsageError(errors.New("deploy pins the commit itself; use `run --commit` to choose one")), "", machine)
 	case !parsed.push || !parsed.deploy:
-		return jsonFail(usageError(errors.New("deploy pushes and deploys; use `run` with --no-push or --no-deploy")), "", machine)
+		return jsonFail(cli.UsageError(errors.New("deploy pushes and deploys; use `run` with --no-push or --no-deploy")), "", machine)
 	}
 
 	st, err := openStore()
@@ -264,16 +266,16 @@ func planAndDeploy(ctx context.Context, st *store.Store, target manager.Target, 
 	plan, err := manager.MakePlan(ctx, st, target, manager.Options{Push: true, Deploy: true, DeployDirty: parsed.deployDirty, Commit: parsed.commit})
 	if err != nil {
 		if configErr := (*manager.ConfigError)(nil); errors.As(err, &configErr) {
-			err = &exitError{code: exitConfig, err: err}
+			err = &cli.ExitError{Code: cli.ExitConfig, Err: err}
 		}
 		return jsonFail(err, target.Name, machine)
 	}
 	if plan.Deploy == nil {
-		return jsonFail(usageError(fmt.Errorf("%s has no deploy: section, so there is nothing to deploy (use `run` to build and push)", target.Name)), target.Name, machine)
+		return jsonFail(cli.UsageError(fmt.Errorf("%s has no deploy: section, so there is nothing to deploy (use `run` to build and push)", target.Name)), target.Name, machine)
 	}
 	if len(plan.Problems) > 0 {
 		log.Print(plan.Describe())
-		return jsonFail(fmt.Errorf("%w: this deploy would fail: %s (--deploy-dirty overrides a dirty tree)", errRefused, strings.Join(plan.Problems, "; ")), target.Name, machine)
+		return jsonFail(fmt.Errorf("%w: this deploy would fail: %s (--deploy-dirty overrides a dirty tree)", manager.ErrRefused, strings.Join(plan.Problems, "; ")), target.Name, machine)
 	}
 	if !parsed.quiet {
 		log.Print(plan.Summary())
@@ -307,7 +309,7 @@ func cmdPlan(ctx context.Context, st *store.Store, target manager.Target, opts m
 	plan, err := manager.MakePlan(ctx, st, target, opts)
 	if err != nil {
 		if configErr := (*manager.ConfigError)(nil); errors.As(err, &configErr) {
-			err = &exitError{code: exitConfig, err: err}
+			err = &cli.ExitError{Code: cli.ExitConfig, Err: err}
 		}
 		return jsonFail(err, target.Name, asJSON)
 	}
@@ -337,7 +339,7 @@ func cmdRollback(args []string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
 		}
-		return jsonFail(usageError(err), "", hasJSONFlag(args) || hasBoolFlag(args, "brief"))
+		return jsonFail(cli.UsageError(err), "", hasJSONFlag(args) || hasBoolFlag(args, "brief"))
 	}
 	parsed := runArgs{projectDir: dir, configPath: *configPath}
 	parsed.defaultPaths()
@@ -400,7 +402,7 @@ func reportRun(run store.Run, err error, failed string, asJSON, brief bool, proj
 		if f := run.Failure; f != nil {
 			line := "  failure: kind=" + f.Kind
 			if f.Stage != "" {
-				line += " stage=" + shellQuote(f.Stage)
+				line += " stage=" + report.ShellQuote(f.Stage)
 			}
 			if f.ExitCode != nil {
 				line += fmt.Sprintf(" exit=%d", *f.ExitCode)
@@ -416,7 +418,7 @@ func reportRun(run store.Run, err error, failed string, asJSON, brief bool, proj
 	if err != nil {
 		switch configErr := (*manager.ConfigError)(nil); {
 		case errors.As(err, &configErr):
-			result = &exitError{code: exitConfig, err: err}
+			result = &cli.ExitError{Code: cli.ExitConfig, Err: err}
 		case errors.Is(err, manager.ErrBusy):
 			result = err
 		default:
@@ -428,16 +430,16 @@ func reportRun(run store.Run, err error, failed string, asJSON, brief bool, proj
 		var out any
 		if run.ID != "" && brief && result == nil {
 			// One line, not JSON: the whole success report.
-			fmt.Println(briefLine(run))
+			fmt.Println(report.BriefLine(run))
 			return nil
 		} else if run.ID != "" && brief {
-			out = toJSONBriefFailure(run, exitCodeOf(result))
+			out = report.BriefFailureOf(run, cli.ExitCode(result))
 		} else if run.ID != "" {
-			out = toJSONResult(run, exitCodeOf(result))
+			out = report.ResultOf(run, cli.ExitCode(result))
 		} else {
 			// Nothing was recorded (config didn't load, project busy):
 			// still one object, saying why.
-			out = toJSONError(result, project)
+			out = report.ErrorOf(result, cli.ExitCode(result), project)
 		}
 		if jsonErr := printJSON(out); jsonErr != nil && result == nil {
 			result = jsonErr
@@ -459,21 +461,21 @@ func resolveRunTarget(st *store.Store, parsed runArgs) (manager.Target, error) {
 		p, err := st.Project(arg)
 		switch {
 		case err == nil && explicitConfig:
-			return manager.Target{}, usageError(fmt.Errorf("--config can't be used with a registered project (%q); it already has one", arg))
+			return manager.Target{}, cli.UsageError(fmt.Errorf("--config can't be used with a registered project (%q); it already has one", arg))
 		case err == nil:
 			return manager.TargetFor(p), nil
 		case !errors.Is(err, store.ErrNotFound):
 			return manager.Target{}, err
 		}
 		if _, statErr := os.Stat(arg); statErr != nil {
-			return manager.Target{}, &exitError{code: exitConfig, err: fmt.Errorf("%w %q (see j-cicd list)", errNoProject, arg)}
+			return manager.Target{}, &cli.ExitError{Code: cli.ExitConfig, Err: fmt.Errorf("%w %q (see j-cicd list)", report.ErrNoProject, arg)}
 		}
 	}
 
 	// A directory that isn't a pipeline at all is a typo, not a run worth
 	// recording in history.
 	if _, err := os.Stat(parsed.configPath); err != nil {
-		return manager.Target{}, &exitError{code: exitConfig, err: fmt.Errorf("load config: %w", err)}
+		return manager.Target{}, &cli.ExitError{Code: cli.ExitConfig, Err: fmt.Errorf("load config: %w", err)}
 	}
 	if !explicitConfig {
 		if p, ok, err := st.ProjectByDir(arg); err != nil {
@@ -547,7 +549,7 @@ func cmdInit(args []string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
 		}
-		return usageError(err)
+		return cli.UsageError(err)
 	}
 
 	res, err := detect.WriteStarterConfig(parsed.projectDir, parsed.name, parsed.force)

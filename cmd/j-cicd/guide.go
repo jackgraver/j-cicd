@@ -19,7 +19,7 @@ func cmdGuide(args []string) error {
 	if len(args) == 1 && args[0] == "--short" {
 		text = guide.Short()
 	} else if len(args) > 0 {
-		return usageError(fmt.Errorf("guide takes only --short, got %q", args[0]))
+		return cli.UsageError(fmt.Errorf("guide takes only --short, got %q", args[0]))
 	}
 	fmt.Printf("<!-- j-cicd %s -->\n%s", cli.Version(version), text)
 	return nil

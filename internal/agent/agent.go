@@ -12,14 +12,14 @@ import (
 	"strings"
 	"time"
 
-	"j-cicd/internal/pipeline"
+	"j-cicd/internal/execx"
 )
 
 // Options configure an Agent.
 type Options struct {
-	// Runner executes docker commands. Nil means pipeline.ExecRunner —
+	// Runner executes docker commands. Nil means execx.ExecRunner —
 	// tests substitute a fake.
-	Runner pipeline.CommandRunner
+	Runner execx.CommandRunner
 	// Logger receives progress output. Nil means the standard logger.
 	Logger *log.Logger
 }
@@ -27,7 +27,7 @@ type Options struct {
 // Agent deploys releases for the projects in its config.
 type Agent struct {
 	cfg          *Config
-	runner       pipeline.CommandRunner
+	runner       execx.CommandRunner
 	log          *log.Logger
 	pollInterval time.Duration
 	now          func() time.Time
@@ -47,7 +47,7 @@ func New(cfg *Config, opts Options) *Agent {
 		isRoot:       func() bool { return os.Geteuid() == 0 },
 	}
 	if a.runner == nil {
-		a.runner = pipeline.ExecRunner{}
+		a.runner = execx.ExecRunner{}
 	}
 	if a.log == nil {
 		a.log = log.Default()

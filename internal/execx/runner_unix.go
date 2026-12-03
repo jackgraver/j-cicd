@@ -1,6 +1,6 @@
 //go:build unix
 
-package pipeline
+package execx
 
 import (
 	"os/exec"

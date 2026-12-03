@@ -2,22 +2,15 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"testing"
 
+	"j-cicd/internal/cli"
 	"j-cicd/internal/store"
 )
 
-func TestRefusedDeployIsNotInternal(t *testing.T) {
-	e := toJSONError(fmt.Errorf("%w: this deploy would fail: dirty", errRefused), "app")
-	if e.ErrorKind != errKindRefused || len(e.Next) == 0 {
-		t.Errorf("error = %+v", e)
-	}
-}
-
 func TestHistoryLastConflictsWithLimit(t *testing.T) {
 	err := cmdHistory([]string{"--last", "-n", "5"})
-	if err == nil || exitCodeOf(err) != exitUsage {
+	if err == nil || cli.ExitCode(err) != cli.ExitUsage {
 		t.Errorf("err = %v, want usage error", err)
 	}
 }

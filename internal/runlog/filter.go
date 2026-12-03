@@ -1,49 +1,47 @@
-package main
+package runlog
 
 import (
 	"fmt"
 	"regexp"
 	"strings"
-
-	"j-cicd/internal/manager"
 )
 
-// logFilter selects and cleans what `j-cicd logs` prints. The zero value
+// Filter selects and cleans what `j-cicd logs` prints. The zero value
 // prints the log untouched.
-type logFilter struct {
-	// plain removes colour codes and collapses progress-bar redraws.
-	plain bool
-	// stage keeps only that stage's output (see manager.StageMarker lines).
-	stage string
-	// grep keeps only lines matching it, plus context lines around each.
-	grep    *regexp.Regexp
-	context int
-	// tail keeps only the last n lines of whatever is left (0 for all).
-	tail int
+type Filter struct {
+	// Plain removes colour codes and collapses progress-bar redraws.
+	Plain bool
+	// Stage keeps only that stage's output (see WriteStageMarker).
+	Stage string
+	// Grep keeps only lines matching it, plus Context lines around each.
+	Grep    *regexp.Regexp
+	Context int
+	// Tail keeps only the last n lines of whatever is left (0 for all).
+	Tail int
 }
 
-// apply returns data as f selects and cleans it.
-func (f logFilter) apply(data []byte) ([]byte, error) {
+// Apply returns data as f selects and cleans it.
+func (f Filter) Apply(data []byte) ([]byte, error) {
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	if len(data) == 0 {
 		lines = nil
 	}
-	if f.plain {
+	if f.Plain {
 		for i, l := range lines {
-			lines[i] = manager.CleanLine(l)
+			lines[i] = CleanLine(l)
 		}
 	}
-	if f.stage != "" {
+	if f.Stage != "" {
 		var err error
-		if lines, err = stageLines(lines, f.stage); err != nil {
+		if lines, err = stageLines(lines, f.Stage); err != nil {
 			return nil, err
 		}
 	}
-	if f.grep != nil {
-		lines = grepLines(lines, f.grep, f.context)
+	if f.Grep != nil {
+		lines = grepLines(lines, f.Grep, f.Context)
 	}
-	if f.tail > 0 && len(lines) > f.tail {
-		lines = lines[len(lines)-f.tail:]
+	if f.Tail > 0 && len(lines) > f.Tail {
+		lines = lines[len(lines)-f.Tail:]
 	}
 	if len(lines) == 0 {
 		return nil, nil
@@ -53,7 +51,7 @@ func (f logFilter) apply(data []byte) ([]byte, error) {
 
 // markerText is the stage text of a marker line, if lines[i] is one.
 func markerText(line string) (string, bool) {
-	rest, ok := strings.CutPrefix(line, manager.StageMarker)
+	rest, ok := strings.CutPrefix(line, markerPrefix)
 	if !ok {
 		return "", false
 	}
@@ -63,7 +61,7 @@ func markerText(line string) (string, bool) {
 
 // stageLines returns the lines of the stages named want: from each matching
 // marker to the next one. A marker reads "<kind> <name>", or just "<kind>"
-// for a stage with no name of its own (see manager.StageMarkerText); want
+// for a stage with no name of its own (see StageText); want
 // matches the whole of it ("step test", "build app", "artifacts") or the
 // name alone ("test"), exactly
 // and case-insensitively. Several stages can match (an image is built and

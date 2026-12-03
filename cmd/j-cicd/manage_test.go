@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"j-cicd/internal/cli"
 	"j-cicd/internal/store"
 )
 
@@ -96,25 +97,25 @@ func TestResolveRunTarget(t *testing.T) {
 func TestAddListRemove(t *testing.T) {
 	dir := t.TempDir()
 	writeConfig(t, dir)
-	if code := appStart([]string{"add", dir}); code != exitOK {
+	if code := appStart([]string{"add", dir}); code != cli.ExitOK {
 		t.Fatalf("add exit = %d", code)
 	}
-	if code := appStart([]string{"add", dir, "--name", "again"}); code == exitOK {
+	if code := appStart([]string{"add", dir, "--name", "again"}); code == cli.ExitOK {
 		t.Error("same dir registered twice")
 	}
-	if code := appStart([]string{"list"}); code != exitOK {
+	if code := appStart([]string{"list"}); code != cli.ExitOK {
 		t.Errorf("list exit = %d", code)
 	}
-	if code := appStart([]string{"run", "demo", "--quiet", "--no-push"}); code != exitOK {
+	if code := appStart([]string{"run", "demo", "--quiet", "--no-push"}); code != cli.ExitOK {
 		t.Errorf("run by name exit = %d", code)
 	}
-	if code := appStart([]string{"history", "demo"}); code != exitOK {
+	if code := appStart([]string{"history", "demo"}); code != cli.ExitOK {
 		t.Errorf("history exit = %d", code)
 	}
-	if code := appStart([]string{"remove", "demo"}); code != exitOK {
+	if code := appStart([]string{"remove", "demo"}); code != cli.ExitOK {
 		t.Errorf("remove exit = %d", code)
 	}
-	if code := appStart([]string{"add", t.TempDir()}); code != exitConfig {
-		t.Errorf("add without a config: exit = %d, want %d", code, exitConfig)
+	if code := appStart([]string{"add", t.TempDir()}); code != cli.ExitConfig {
+		t.Errorf("add without a config: exit = %d, want %d", code, cli.ExitConfig)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"j-cicd/internal/cli"
 	"j-cicd/internal/config"
 	"j-cicd/internal/github"
 	"j-cicd/internal/manager"
@@ -49,13 +50,13 @@ func cmdMerge(args []string) error {
 	}
 	number, err := strconv.Atoi(strings.TrimPrefix(prArg, "#"))
 	if err != nil || number <= 0 {
-		return jsonFail(usageError(fmt.Errorf("%q is not a pull request number", prArg)), "", machine)
+		return jsonFail(cli.UsageError(fmt.Errorf("%q is not a pull request number", prArg)), "", machine)
 	}
 	if !github.ValidMethod(*method) {
-		return jsonFail(usageError(fmt.Errorf("--method %q: use merge, squash or rebase", *method)), "", machine)
+		return jsonFail(cli.UsageError(fmt.Errorf("--method %q: use merge, squash or rebase", *method)), "", machine)
 	}
 	if *deployDirty && !*deploy {
-		return jsonFail(usageError(errors.New("--deploy-dirty only applies with --deploy")), "", machine)
+		return jsonFail(cli.UsageError(errors.New("--deploy-dirty only applies with --deploy")), "", machine)
 	}
 	parsed.defaultPaths()
 
@@ -75,7 +76,7 @@ func cmdMerge(args []string) error {
 		if err := manager.CheckMergeDeploy(ctx, target); err != nil {
 			var configErr *manager.ConfigError
 			if errors.As(err, &configErr) {
-				err = &exitError{code: exitConfig, err: err}
+				err = &cli.ExitError{Code: cli.ExitConfig, Err: err}
 			}
 			return jsonFail(err, target.Name, machine)
 		}
@@ -92,7 +93,7 @@ func cmdMerge(args []string) error {
 		// Refused before anything ran: the PR, the remote or the config.
 		var configErr *manager.ConfigError
 		if errors.As(err, &configErr) {
-			err = &exitError{code: exitConfig, err: err}
+			err = &cli.ExitError{Code: cli.ExitConfig, Err: err}
 		}
 		return jsonFail(err, "", machine)
 	}
@@ -124,7 +125,7 @@ func mergePlan(ctx context.Context, target manager.Target, number int, method st
 	plan, err := manager.PlanMerge(ctx, target, number, method, deploy, manager.Options{})
 	if err != nil {
 		if configErr := (*manager.ConfigError)(nil); errors.As(err, &configErr) {
-			err = &exitError{code: exitConfig, err: err}
+			err = &cli.ExitError{Code: cli.ExitConfig, Err: err}
 		}
 		return jsonFail(err, "", asJSON)
 	}

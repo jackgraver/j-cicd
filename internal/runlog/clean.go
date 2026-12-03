@@ -1,4 +1,4 @@
-package manager
+package runlog
 
 import (
 	"regexp"

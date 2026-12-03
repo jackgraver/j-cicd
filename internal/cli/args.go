@@ -1,6 +1,7 @@
-// Package cli holds argument-parsing helpers shared by the j-cicd and
-// j-cicd-agent binaries. It does no I/O of its own: printing usage and
-// choosing exit codes stay in each binary's package main.
+// Package cli holds what the j-cicd and j-cicd-agent binaries share at the
+// command boundary: argument parsing, the exit codes and ExitError. It
+// does no I/O of its own: printing usage and calling os.Exit stay in each
+// binary's package main.
 package cli
 
 import (

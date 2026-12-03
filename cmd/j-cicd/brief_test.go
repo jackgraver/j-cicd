@@ -4,29 +4,11 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
+	"j-cicd/internal/cli"
 	"j-cicd/internal/guide"
 	"j-cicd/internal/store"
 )
-
-func TestBriefLine(t *testing.T) {
-	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	r := store.Run{Project: "app", Revision: "abc123", Status: store.StatusSuccess, StartedAt: start, FinishedAt: start.Add(43 * time.Second),
-		Deployed: true, Verified: []store.RunVerify{{URL: "u"}}}
-	if got, want := briefLine(r), "ok app abc123 deployed verified 43s"; got != want {
-		t.Errorf("briefLine = %q, want %q", got, want)
-	}
-	r = store.Run{Project: "app", Kind: store.KindCheck, StartedAt: start, FinishedAt: start.Add(2 * time.Second)}
-	if got, want := briefLine(r), "ok app - checked 2s"; got != want {
-		t.Errorf("briefLine = %q, want %q", got, want)
-	}
-	r = store.Run{Project: "app", Kind: store.KindMerge, Revision: "abc123", StartedAt: start, FinishedAt: start.Add(40 * time.Second),
-		PR: &store.RunPR{Number: 12, Merged: true, MergeCommit: "1234567890abcdef1234"}}
-	if got, want := briefLine(r), "ok app abc123 merged #12 1234567890ab 40s"; got != want {
-		t.Errorf("briefLine = %q, want %q", got, want)
-	}
-}
 
 func TestMergeRejectsBadArgs(t *testing.T) {
 	for _, args := range [][]string{
@@ -37,29 +19,15 @@ func TestMergeRejectsBadArgs(t *testing.T) {
 		{"app", "12", "--method=fast"},
 		{"app", "12", "--deploy-dirty"}, // without --deploy
 	} {
-		if err := cmdMerge(args); err == nil || exitCodeOf(err) != exitUsage {
+		if err := cmdMerge(args); err == nil || cli.ExitCode(err) != cli.ExitUsage {
 			t.Errorf("merge %q: err = %v, want usage error", args, err)
 		}
 	}
 }
 
-func TestBriefFailureOmitsStages(t *testing.T) {
-	code := 1
-	r := store.Run{ID: "r1", Project: "app", Status: store.StatusFailed,
-		Stages:  []store.RunStage{{Name: "build", Kind: "step", Status: "ok"}, {Name: "test", Kind: "step", Status: "failed"}},
-		Failure: &store.RunFailure{Kind: "step", Stage: "test", ExitCode: &code, Message: "boom"}}
-	b, err := json.Marshal(toJSONBriefFailure(r, 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(b), `"stages"`) || !strings.Contains(string(b), `"failure"`) || !strings.Contains(string(b), "logs r1 --stage 'step test'") {
-		t.Errorf("brief failure = %s", b)
-	}
-}
-
 func TestDeployRejectsConflictingFlags(t *testing.T) {
 	for _, flag := range []string{"--plan", "--commit=abc", "--no-push", "--no-deploy"} {
-		if err := cmdDeploy([]string{flag}); err == nil || exitCodeOf(err) != exitUsage {
+		if err := cmdDeploy([]string{flag}); err == nil || cli.ExitCode(err) != cli.ExitUsage {
 			t.Errorf("deploy %s: err = %v, want usage error", flag, err)
 		}
 	}

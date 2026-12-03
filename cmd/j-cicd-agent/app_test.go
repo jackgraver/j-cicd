@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"j-cicd/internal/cli"
 )
 
 func TestAppStartExitCodes(t *testing.T) {
@@ -26,24 +28,24 @@ projects:
 		args []string
 		want int
 	}{
-		{"no command", nil, exitUsage},
-		{"unknown command", []string{"frobnicate"}, exitUsage},
-		{"version", []string{"version"}, exitOK},
-		{"deploy help", []string{"deploy", "-h"}, exitOK},
-		{"deploy without refs", []string{"deploy", "st"}, exitUsage},
-		{"deploy bad flag", []string{"deploy", "st", ref, "--nope"}, exitUsage},
-		{"deploy missing config", []string{"deploy", "--config", filepath.Join(dir, "nope"), "st", ref}, exitConfig},
+		{"no command", nil, cli.ExitUsage},
+		{"unknown command", []string{"frobnicate"}, cli.ExitUsage},
+		{"version", []string{"version"}, cli.ExitOK},
+		{"deploy help", []string{"deploy", "-h"}, cli.ExitOK},
+		{"deploy without refs", []string{"deploy", "st"}, cli.ExitUsage},
+		{"deploy bad flag", []string{"deploy", "st", ref, "--nope"}, cli.ExitUsage},
+		{"deploy missing config", []string{"deploy", "--config", filepath.Join(dir, "nope"), "st", ref}, cli.ExitConfig},
 		// Rejected before docker is ever invoked.
-		{"deploy tag", []string{"deploy", "--config", cfgPath, "st", "ghcr.io/o/be:latest"}, exitFailure},
-		{"deploy bad compose", []string{"deploy", "--config", cfgPath, "st", ref, "--compose-b64", "not base64!"}, exitUsage},
-		{"deploy empty compose", []string{"deploy", "--config", cfgPath, "st", ref, "--compose-b64", "="}, exitUsage},
-		{"rollback without project", []string{"rollback", "--config", cfgPath}, exitUsage},
-		{"rollback two projects", []string{"rollback", "--config", cfgPath, "st", "st"}, exitUsage},
+		{"deploy tag", []string{"deploy", "--config", cfgPath, "st", "ghcr.io/o/be:latest"}, cli.ExitFailure},
+		{"deploy bad compose", []string{"deploy", "--config", cfgPath, "st", ref, "--compose-b64", "not base64!"}, cli.ExitUsage},
+		{"deploy empty compose", []string{"deploy", "--config", cfgPath, "st", ref, "--compose-b64", "="}, cli.ExitUsage},
+		{"rollback without project", []string{"rollback", "--config", cfgPath}, cli.ExitUsage},
+		{"rollback two projects", []string{"rollback", "--config", cfgPath, "st", "st"}, cli.ExitUsage},
 		// Never deployed: refused before docker is ever invoked.
-		{"rollback never deployed", []string{"rollback", "--config", cfgPath, "st"}, exitFailure},
-		{"status", []string{"status", "--config", cfgPath}, exitOK},
-		{"status flag after project", []string{"status", "st", "--config", cfgPath}, exitOK},
-		{"status unknown project", []string{"status", "nope", "--config", cfgPath}, exitUsage},
+		{"rollback never deployed", []string{"rollback", "--config", cfgPath, "st"}, cli.ExitFailure},
+		{"status", []string{"status", "--config", cfgPath}, cli.ExitOK},
+		{"status flag after project", []string{"status", "st", "--config", cfgPath}, cli.ExitOK},
+		{"status unknown project", []string{"status", "nope", "--config", cfgPath}, cli.ExitUsage},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
