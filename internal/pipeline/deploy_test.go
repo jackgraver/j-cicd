@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"j-cicd/internal/config"
 	"j-cicd/internal/protocol"
@@ -265,5 +266,41 @@ func TestMissingComposeFileIsRefusedBeforeBuilding(t *testing.T) {
 	}
 	if len(runner.calls) != 0 {
 		t.Errorf("ran %q before refusing", runner.calls)
+	}
+}
+
+// Cancelling a run mid-deploy (Ctrl-C, j-cicd cancel, a timeout) sends the
+// agent `cancel <project> <request-id>` and waits for it to roll back,
+// rather than abandoning a half-finished deploy.
+func TestCancelledDeployAsksTheAgentToStop(t *testing.T) {
+	runner := &fakeRunner{}
+	runner.agent.Block = true
+	cfg := deployConfig(t, &config.Deploy{Host: "vps"})
+	ctx, cancel := context.WithCancel(context.Background())
+	p := New("/proj", Options{Push: true, Deploy: true, Revision: rev, RequestID: "run-7", Runner: runner, Logger: log.New(io.Discard, "", 0)})
+	go func() {
+		for {
+			if req, _ := runner.agent.Last(); req != nil {
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Run(ctx, cfg)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a cancelled deploy succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the run didn't end after the agent rolled back")
+	}
+	if got := runner.agent.Cancels; len(got) != 1 || got[0] != "'demo' 'run-7'" {
+		t.Errorf("cancels = %q", got)
 	}
 }

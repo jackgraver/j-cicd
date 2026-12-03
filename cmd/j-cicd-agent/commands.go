@@ -72,6 +72,26 @@ func cmdRequest(ctx context.Context, inv *invocation, _ *noOpts) error {
 	return nil
 }
 
+// cmdCancel stops a request in progress, which rolls it back: what j-cicd
+// sends over a second connection when a deploying run is cancelled.
+func cmdCancel(_ context.Context, inv *invocation, _ *noOpts) error {
+	cfg, err := loadConfig(inv.configPath())
+	if err != nil {
+		return err
+	}
+	project, id := inv.Args[0], inv.Args[1]
+	running, err := agent.New(cfg, agent.Options{}).Cancel(project, id)
+	if err != nil {
+		return err
+	}
+	if running {
+		fmt.Fprintf(inv.Stderr, "asked request %s of %s to stop; it rolls back what it changed\n", id, project)
+	} else {
+		fmt.Fprintf(inv.Stderr, "request %s of %s is not running (it may have finished)\n", id, project)
+	}
+	return nil
+}
+
 func cmdRollback(ctx context.Context, inv *invocation, _ *noOpts) error {
 	cfg, err := loadConfig(inv.configPath())
 	if err != nil {

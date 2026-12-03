@@ -3,10 +3,16 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"j-cicd/internal/protocol"
 )
@@ -161,4 +167,107 @@ func TestDoRollsBack(t *testing.T) {
 	if got := state(t, cfg).Services["backend"].Current; got != beV1Digest {
 		t.Errorf("current = %s, want %s", got, beV1Digest)
 	}
+}
+
+// A cancel finds the process carrying out the request and SIGTERMs it;
+// the process (here, this test) treats that as cancellation and the
+// deploy rolls back.
+func TestCancelSignalsTheRequestInProgress(t *testing.T) {
+	cfg, docker := testConfig(t), &fakeDocker{}
+	runner := &hangOnce{fakeDocker: docker, on: " up -d ", entered: make(chan struct{})}
+	a := testAgent(cfg, docker)
+	deploy(t, a, []string{beV1}, "")
+	a.runner = runner
+
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-sigs:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	req, payload := imagesRequest([]string{beV2}, "")
+	req.RequestID = "run-42"
+	b := bundle(t, req, payload)
+	done := make(chan error, 1)
+	go func() { done <- a.Do(ctx, b) }()
+	select {
+	case <-runner.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the deploy never started its services")
+	}
+
+	running, err := a.Cancel("st", "run-42")
+	if err != nil || !running {
+		t.Fatalf("Cancel = %v, %v", running, err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "rolled back") {
+			t.Errorf("Do = %v, want a rolled-back deploy", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the deploy didn't stop")
+	}
+	if got := state(t, cfg).Services["backend"].Current; got != beV1Digest {
+		t.Errorf("current = %s", got)
+	}
+	// Finished: the record is gone, and cancelling again is a no-op.
+	if running, err := a.Cancel("st", "run-42"); running || err != nil {
+		t.Errorf("second Cancel = %v, %v", running, err)
+	}
+}
+
+func TestCancelIgnoresWhatIsntRunning(t *testing.T) {
+	cfg := testConfig(t)
+	a := testAgent(cfg, &fakeDocker{})
+	if running, err := a.Cancel("st", "never-ran"); running || err != nil {
+		t.Errorf("Cancel = %v, %v", running, err)
+	}
+	// A crash's leftover (nobody holds its lock) names a pid that may
+	// have been reused: it is removed, never signalled.
+	path := requestPath(cfg.StateDir, "st", "crashed")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if running, err := a.Cancel("st", "crashed"); running || err != nil {
+		t.Errorf("Cancel = %v, %v", running, err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("leftover not removed: %v", err)
+	}
+	if _, err := a.Cancel("nope", "x"); err == nil {
+		t.Error("cancel for an unknown project succeeded")
+	}
+	if _, err := a.Cancel("st", "../x"); err == nil {
+		t.Error("a bad request id was accepted")
+	}
+}
+
+// hangOnce is a fakeDocker whose first command matching on blocks until
+// cancelled, after closing entered.
+type hangOnce struct {
+	*fakeDocker
+	on      string
+	entered chan struct{}
+	done    bool
+}
+
+func (h *hangOnce) Run(ctx context.Context, dir, name string, args ...string) error {
+	if cmd := strings.Join(append([]string{name}, args...), " "); !h.done && strings.Contains(cmd, h.on) {
+		h.done = true
+		close(h.entered)
+		<-ctx.Done()
+		return errors.New("signal: killed")
+	}
+	return h.fakeDocker.Run(ctx, dir, name, args...)
 }

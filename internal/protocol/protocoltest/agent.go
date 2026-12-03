@@ -43,8 +43,18 @@ type Agent struct {
 	// OldAgent makes the agent one from before protocol 2: it has no
 	// hello or request command.
 	OldAgent bool
-	// Block makes requests wait for their context.
+	// Block makes requests wait until they are cancelled (a cancel
+	// command, which makes them end rolled_back) or their context ends.
 	Block bool
+
+	cancelled chan struct{}
+}
+
+func (a *Agent) cancelledCh() chan struct{} {
+	if a.cancelled == nil {
+		a.cancelled = make(chan struct{})
+	}
+	return a.cancelled
 }
 
 // ErrExit stands for the agent's non-zero exit status.
@@ -92,6 +102,12 @@ func (a *Agent) Stream(ctx context.Context, c execx.Cmd) (handled bool, err erro
 		a.mu.Lock()
 		script := c.Args[len(c.Args)-1]
 		a.Cancels = append(a.Cancels, script[strings.Index(script, "'cancel'")+len("'cancel' "):])
+		ch := a.cancelledCh()
+		select {
+		case <-ch:
+		default:
+			close(ch)
+		}
 		a.mu.Unlock()
 		return true, nil
 	case "hello":
@@ -135,11 +151,16 @@ func (a *Agent) request(ctx context.Context, stdin io.Reader, stdout, stderr io.
 	a.mu.Lock()
 	a.Requests = append(a.Requests, req)
 	a.Payloads = append(a.Payloads, payload)
-	outcome, block := a.Outcome, a.Block
+	outcome, block, cancelled := a.Outcome, a.Block, a.cancelledCh()
 	a.mu.Unlock()
 	io.WriteString(stderr, "fake agent: "+string(req.Operation)+" "+req.Project+"\n")
 	if block {
-		<-ctx.Done()
+		select {
+		case <-ctx.Done():
+			return errors.New("signal: killed")
+		case <-cancelled:
+			outcome = protocol.OutcomeRolledBack
+		}
 	}
 	if a.NoResult {
 		return errors.New("exit status 255")

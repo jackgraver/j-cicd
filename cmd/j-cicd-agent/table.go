@@ -36,6 +36,8 @@ func commands() []*command {
 			Summary: "deploy images (or install stored files), health-check, roll back on failure"}, noOpts{}, cmdDeploy),
 		newCommand(command{Name: "request", Group: groupDeploy, Shared: sharedConfig, Interrupt: true,
 			Summary: "carry out the request bundle on stdin (what j-cicd sends)"}, noOpts{}, cmdRequest),
+		newCommand(command{Name: "cancel", Group: groupDeploy, Args: "<project> <request-id>", MinArgs: 2, MaxArgs: 2, Shared: sharedConfig,
+			Summary: "stop a request in progress, which rolls it back"}, noOpts{}, cmdCancel),
 		newCommand(command{Name: "rollback", Group: groupDeploy, Args: "<project>", MinArgs: 1, MaxArgs: 1, Shared: sharedConfig, Interrupt: true,
 			Summary: "revert the last deploy (images or files, not the database)"}, noOpts{}, cmdRollback),
 		newCommand(command{Name: "status", Group: groupInspect, Args: "[project]", MaxArgs: 1, Shared: sharedConfig,

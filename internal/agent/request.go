@@ -6,6 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 
 	"j-cicd/internal/protocol"
 )
@@ -32,6 +36,11 @@ func (a *Agent) Do(ctx context.Context, b *protocol.BundleReader) error {
 		return fmt.Errorf("project %q deploys %s, but the request sends %s (check .cicd.yaml's images:/artifacts: against the agent config)", proj.Name, kind, req.Kind)
 	}
 	a.log.Printf("request %s: %s %s (from j-cicd %s)", req.RequestID, req.Operation, proj.Name, orUnknown(req.ClientVersion))
+	untrack, err := a.track(proj.Name, req.RequestID)
+	if err != nil {
+		return fmt.Errorf("recording the request: %w", err)
+	}
+	defer untrack()
 	switch req.Operation {
 	case protocol.OpRollback:
 		return a.Rollback(ctx, proj.Name)
@@ -197,4 +206,90 @@ func orUnknown(s string) string {
 		return "(unknown version)"
 	}
 	return s
+}
+
+// A request in progress is recorded in <state_dir>/<project>.requests/
+// <request-id>.pid, holding the pid of the process carrying it out, which
+// keeps a flock on the file for as long as it runs. That is how `cancel`,
+// which arrives over a second connection, finds the process to signal.
+// The flock tells a live request from a file left behind by a crash, so
+// a reused pid is never signalled.
+
+func requestPath(stateDir, project, id string) string {
+	return filepath.Join(stateDir, project+".requests", id+".pid")
+}
+
+// track records this process as carrying out request id of project until
+// the returned func is called.
+func (a *Agent) track(project, id string) (func(), error) {
+	if !protocol.ValidRequestID(id) {
+		return nil, fmt.Errorf("request id %q is not valid", id)
+	}
+	path := requestPath(a.cfg.StateDir, project, id)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	unlock, err := lockFile(context.Background(), path, func() {})
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+		unlock()
+		return nil, err
+	}
+	return func() {
+		os.Remove(path)
+		unlock()
+	}, nil
+}
+
+// Cancel asks the process carrying out request id of project to stop:
+// it gets SIGTERM, which cancels the operation and makes a deploy roll
+// back, as Ctrl-C does. It reports whether such a process was running;
+// cancelling a request that has finished (or never ran here) is not an
+// error, so a cancel that races the end of a deploy is harmless.
+func (a *Agent) Cancel(project, id string) (bool, error) {
+	if _, err := a.cfg.Project(project); err != nil {
+		return false, err
+	}
+	if !protocol.ValidRequestID(id) {
+		return false, fmt.Errorf("request id %q is not valid", id)
+	}
+	path := requestPath(a.cfg.StateDir, project, id)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// Probe the flock without waiting: taking it means no process holds
+	// it, so the file is a crash's leftover.
+	probe, cancel := context.WithCancel(context.Background())
+	cancel()
+	unlock, err := lockFile(probe, path, func() {})
+	if err == nil {
+		unlock()
+		os.Remove(path)
+		return false, nil
+	}
+	if !errors.Is(err, context.Canceled) {
+		return false, err
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return false, fmt.Errorf("%s doesn't hold a pid", path)
+	}
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return false, err
+	}
+	if err := proc.Signal(syscall.SIGTERM); err != nil {
+		if errors.Is(err, os.ErrProcessDone) {
+			return false, nil
+		}
+		return false, err
+	}
+	a.log.Printf("sent SIGTERM to pid %d, carrying out request %s of %q", pid, id, project)
+	return true, nil
 }
