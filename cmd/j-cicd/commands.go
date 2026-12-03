@@ -17,6 +17,7 @@ import (
 	"j-cicd/internal/detect"
 	"j-cicd/internal/display"
 	"j-cicd/internal/manager"
+	"j-cicd/internal/report"
 	"j-cicd/internal/store"
 )
 
@@ -273,7 +274,7 @@ func planAndDeploy(ctx context.Context, st *store.Store, target manager.Target, 
 	}
 	if len(plan.Problems) > 0 {
 		log.Print(plan.Describe())
-		return jsonFail(fmt.Errorf("%w: this deploy would fail: %s (--deploy-dirty overrides a dirty tree)", errRefused, strings.Join(plan.Problems, "; ")), target.Name, machine)
+		return jsonFail(fmt.Errorf("%w: this deploy would fail: %s (--deploy-dirty overrides a dirty tree)", manager.ErrRefused, strings.Join(plan.Problems, "; ")), target.Name, machine)
 	}
 	if !parsed.quiet {
 		log.Print(plan.Summary())
@@ -400,7 +401,7 @@ func reportRun(run store.Run, err error, failed string, asJSON, brief bool, proj
 		if f := run.Failure; f != nil {
 			line := "  failure: kind=" + f.Kind
 			if f.Stage != "" {
-				line += " stage=" + shellQuote(f.Stage)
+				line += " stage=" + report.ShellQuote(f.Stage)
 			}
 			if f.ExitCode != nil {
 				line += fmt.Sprintf(" exit=%d", *f.ExitCode)
@@ -428,16 +429,16 @@ func reportRun(run store.Run, err error, failed string, asJSON, brief bool, proj
 		var out any
 		if run.ID != "" && brief && result == nil {
 			// One line, not JSON: the whole success report.
-			fmt.Println(briefLine(run))
+			fmt.Println(report.BriefLine(run))
 			return nil
 		} else if run.ID != "" && brief {
-			out = toJSONBriefFailure(run, exitCodeOf(result))
+			out = report.BriefFailureOf(run, exitCodeOf(result))
 		} else if run.ID != "" {
-			out = toJSONResult(run, exitCodeOf(result))
+			out = report.ResultOf(run, exitCodeOf(result))
 		} else {
 			// Nothing was recorded (config didn't load, project busy):
 			// still one object, saying why.
-			out = toJSONError(result, project)
+			out = report.ErrorOf(result, exitCodeOf(result), project)
 		}
 		if jsonErr := printJSON(out); jsonErr != nil && result == nil {
 			result = jsonErr
@@ -466,7 +467,7 @@ func resolveRunTarget(st *store.Store, parsed runArgs) (manager.Target, error) {
 			return manager.Target{}, err
 		}
 		if _, statErr := os.Stat(arg); statErr != nil {
-			return manager.Target{}, &exitError{code: exitConfig, err: fmt.Errorf("%w %q (see j-cicd list)", errNoProject, arg)}
+			return manager.Target{}, &exitError{code: exitConfig, err: fmt.Errorf("%w %q (see j-cicd list)", report.ErrNoProject, arg)}
 		}
 	}
 

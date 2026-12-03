@@ -17,6 +17,7 @@ import (
 	"j-cicd/internal/config"
 	"j-cicd/internal/display"
 	"j-cicd/internal/manager"
+	"j-cicd/internal/report"
 	"j-cicd/internal/runlog"
 	"j-cicd/internal/store"
 	"j-cicd/internal/tui"
@@ -128,16 +129,16 @@ func cmdList(args []string) error {
 	}
 	if *asJSON {
 		type jsonProject struct {
-			Name    string   `json:"name"`
-			Dir     string   `json:"dir"`
-			Config  string   `json:"config,omitempty"`
-			LastRun *jsonRun `json:"last_run"`
+			Name    string      `json:"name"`
+			Dir     string      `json:"dir"`
+			Config  string      `json:"config,omitempty"`
+			LastRun *report.Run `json:"last_run"`
 		}
 		out := make([]jsonProject, 0, len(projects))
 		for _, p := range projects {
 			jp := jsonProject{Name: p.Name, Dir: p.Dir, Config: p.Config}
 			if r, ok := last[p.Name]; ok {
-				jr := toJSONRun(r)
+				jr := report.RunOf(r)
 				jp.LastRun = &jr
 			}
 			out = append(out, jp)
@@ -205,7 +206,7 @@ func cmdHistory(args []string) error {
 		runs = runs[:*limit]
 	}
 	if *asJSON {
-		return printJSON(toJSONRuns(runs))
+		return printJSON(report.RunsOf(runs))
 	}
 	if len(runs) == 0 {
 		log.Printf("no runs recorded yet")

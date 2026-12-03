@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"j-cicd/internal/store"
 )
 
 // captureStdout runs fn and returns what it wrote to stdout.
@@ -114,23 +112,7 @@ func TestJSONSuccessHasNoFailureOrNext(t *testing.T) {
 	}
 }
 
-func TestNextStepsAfterVerifyFailureOffersRollback(t *testing.T) {
-	r := store.Run{ID: "r1", Project: "app", Status: store.StatusFailed, Deployed: true,
-		Failure: &store.RunFailure{Kind: "verify", Stage: "deploy@vps"}}
-	if got := nextSteps(r); !slices.Contains(got, "j-cicd rollback app") {
-		t.Errorf("next = %v, want a rollback hint for a deployed run", got)
-	}
-	if got := nextSteps(store.Run{ID: "r2", Status: store.StatusSuccess}); got != nil {
-		t.Errorf("next for success = %v", got)
-	}
-}
-
-func TestShellQuoteAndHasJSONFlag(t *testing.T) {
-	for in, want := range map[string]string{"test": "test", "step test": "'step test'", "it's": `'it'\''s'`} {
-		if got := shellQuote(in); got != want {
-			t.Errorf("shellQuote(%q) = %s, want %s", in, got, want)
-		}
-	}
+func TestHasJSONFlag(t *testing.T) {
 	for args, want := range map[string]bool{
 		"run --json": true, "run -json": true, "run --json=true": true, "run --json=1": true,
 		"run --json=TRUE": true, "run --json=t": true, "run --json=false": false,
@@ -184,20 +166,5 @@ func TestNextStageHintsWork(t *testing.T) {
 				t.Errorf("logs --stage %q: exit %d, output:\n%s", arg, logsCode, out)
 			}
 		})
-	}
-}
-
-func TestNextStepUsesTheUnambiguousStageForm(t *testing.T) {
-	// A cancelled run's failure has no stage kind; the stage record has it.
-	r := store.Run{ID: "r", Project: "app", Status: store.StatusCancelled,
-		Failure: &store.RunFailure{Kind: store.FailureCancelled, Stage: "test"},
-		Stages:  []store.RunStage{{Name: "setup", Kind: "step", Status: "ok"}, {Name: "test", Kind: "step", Status: "failed"}}}
-	if got := nextSteps(r); len(got) == 0 || got[0] != "j-cicd logs r --stage 'step test'" {
-		t.Errorf("next = %v", got)
-	}
-	// A stage named for its kind is just the kind.
-	r.Failure.Stage, r.Stages = "artifacts", []store.RunStage{{Name: "artifacts", Kind: "artifacts", Status: "failed"}}
-	if got := nextSteps(r); got[0] != "j-cicd logs r --stage artifacts" {
-		t.Errorf("next = %v", got)
 	}
 }
