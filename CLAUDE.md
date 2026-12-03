@@ -102,9 +102,9 @@ artifacts:
 After the steps each must exist (a missing one fails the run by name); its
 sha256 identifies the release the way a digest does an image, and is
 recorded in the run (`artifacts` in `--json`). A deploy of artifacts
-streams them to the agent as a tar on the ssh connection's stdin,
-`j-cicd-agent deploy <project> name@sha256:<hex>... --artifacts-stdin
---revision <rev>`; the agent refuses any file that doesn't hash to its ref.
+sends them in the request bundle on the agent's stdin (see AGENT.md,
+"Protocol"), each declared by sha256; the agent refuses any file that
+doesn't hash to its ref.
 A deploy sends images or artifacts, never both: with both in the config,
 `deploy.images` or `deploy.artifacts` says which. Build-only runs
 (`--no-push`, `b`) still build and hash them, but don't deploy.
@@ -350,10 +350,14 @@ otherwise `dev`. Go only stamps that from a regular checkout — builds from a
 - `j-cicd-agent deploy <project> <repo:tag|repo@sha256:...>... [--config path]` — on
   the VPS: deploy, health-check, roll back on failure. Normally run by
   `j-cicd run` over ssh rather than by hand.
-- `j-cicd-agent deploy <project> <name@sha256:...>... [--artifacts-stdin]
-  [--revision rev]` — the same for a files project: receive the files
-  (a tar on stdin), install, restart, check, roll back on failure. Without
-  `--artifacts-stdin` it deploys releases already in the agent's store.
+- `j-cicd-agent deploy <project> <name@sha256:...>...` — the same for a
+  files project, from releases already in the agent's store.
+- `j-cicd-agent request` — what j-cicd runs for every deploy and rollback:
+  a protocol bundle on stdin, one JSON Result on stdout
+  (`internal/protocol`, AGENT.md "Protocol").
+- `j-cicd-agent hello <project>` — the protocol handshake a deploying run
+  makes in its preflight; `j-cicd-agent cancel <project> <request-id>` —
+  stop a request in progress, which rolls it back.
 - `j-cicd-agent rollback <project> [--config path]` — put the services the
   last successful deploy changed back on their previous release (pull,
   `pre_deploy`, up, health check). Running it again undoes it.
@@ -541,14 +545,24 @@ builds without pushing.
   - `deploy.go` — the deploy preconditions (per-commit tag, clean tree)
     and the agent invocation (`ssh ... j-cicd-agent deploy`, or `sh -c`
     for a local deploy).
-  - `artifacts.go` — checking and hashing `artifacts:` after the steps,
-    and the tar stream a deploy sends them in.
+  - `artifacts.go` — checking and hashing `artifacts:` after the steps.
+  - `deploy.go` also builds the request bundle and reads the agent's
+    Result (`AgentError`); `handshake.go` is the preflight `hello`.
+- `internal/protocol/` — everything that crosses between j-cicd and
+  j-cicd-agent: refs, the request manifest and bundle, Result, Hello,
+  the protocol version (golden-file tested). `protocoltest` is a fake agent
+  for build-host tests.
+- `internal/transport/` — how the build host reaches the agent: ssh
+  (keepalives; cancel over a second connection) or local (own session,
+  SIGTERM, never SIGKILL), over `execx.StreamRunner`.
 - `internal/agent/` — the VPS side: agent config (`config.go`), the
   deploy/health-wait/rollback sequence (`agent.go`), the `pre_swap` hook
   (`preswap.go`), files projects — blob store, atomic install, drift
   adoption, rollback (`files.go`) — and their systemd restart and settle
   check (`systemd.go`), per-project JSON state
-  (`state.go`), and the `flock` deploy lock (`lock_unix.go`).
+  (`state.go`), the `flock` deploy lock (`lock_unix.go`), and the adapter
+  from a protocol request to all of that (`request.go`: `Serve`, `Hello`,
+  `Cancel`).
 - `internal/github/` — pull requests through the `gh` CLI (view, merge
   pinned to a head commit); `manager.PullRequests` is the seam tests fake.
 - `internal/detect/` — project inspection: Dockerfile scan, GitHub remote
