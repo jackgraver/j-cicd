@@ -91,7 +91,7 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 
 		opts.StepsOnly = true
 		// The steps' stages follow the trial's on the run's one tracker.
-		if err := execute(ctx, prep.dir, prep.cfg, headRev, opts, env); err != nil {
+		if err := execute(ctx, prep, opts, env); err != nil {
 			return err
 		}
 
@@ -314,7 +314,7 @@ func trialMerge(ctx context.Context, snapDir string, m *mergeSetup, env *runEnv)
 		cleanup()
 		return nil, err
 	}
-	return &prepared{dir: buildDir, cfg: cfg, cleanup: cleanup}, nil
+	return &prepared{dir: buildDir, cfg: cfg, revision: m.headRev, cleanup: cleanup}, nil
 }
 
 // mergeOnGitHub merges the PR, provided the base branch hasn't moved since
