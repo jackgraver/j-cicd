@@ -61,11 +61,12 @@ type Options struct {
 	// image backend") — what a caller that hides the commands' own output
 	// still shows. Nil means none.
 	Progress io.Writer
-	// OnStage, if set, is called as each stage begins (kind is one of the
-	// Kind* constants, name the step or image or target), whether or not
-	// the stage prints a progress line. It is how a caller marks where a
-	// stage's output starts. Nil means none.
-	OnStage func(kind, name string)
+	// Stages records the run's stages as they begin and end (see
+	// StageTracker; its OnBegin is called for every stage, whether or not
+	// it prints a progress line). A caller passes its own to watch stages
+	// as they happen or to share one list with stages it runs itself. Nil
+	// means a fresh one.
+	Stages *StageTracker
 	// Detail, if set, receives the lines that explain a stage's outcome but
 	// that no command printed (the verify checks' attempts), so a caller can
 	// show them with the stage's own output. Nil means none.
@@ -83,7 +84,6 @@ type Pipeline struct {
 	runner      execx.CommandRunner
 	log         *log.Logger
 	progress    io.Writer
-	onStage     func(kind, name string)
 	detail      io.Writer
 	httpClient  *http.Client
 	verifyEvery time.Duration
@@ -92,7 +92,7 @@ type Pipeline struct {
 	artifacts []ArtifactResult
 	deployed  bool
 	verified  []VerifyResult
-	stages    []StageResult
+	stages    *StageTracker
 	// inspectDocker diagnoses an unreachable Docker daemon. Tests replace
 	// it; the real one probes the local socket.
 	inspectDocker func() dockerDiagnosis
@@ -110,12 +110,15 @@ func New(projectDir string, opts Options) *Pipeline {
 		runner:      opts.Runner,
 		log:         opts.Logger,
 		progress:    opts.Progress,
-		onStage:     opts.OnStage,
+		stages:      opts.Stages,
 		detail:      opts.Detail,
 		httpClient:  opts.HTTPClient,
 		verifyEvery: opts.VerifyInterval,
 
 		inspectDocker: inspectDockerHost,
+	}
+	if p.stages == nil {
+		p.stages = &StageTracker{}
 	}
 	if p.runner == nil {
 		p.runner = execx.ExecRunner{}

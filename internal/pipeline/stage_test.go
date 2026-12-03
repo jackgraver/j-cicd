@@ -99,7 +99,7 @@ func TestBuildFailureIsAttributedToTheImage(t *testing.T) {
 }
 
 // A verify failure belongs to the check that failed, named by its URL, and
-// each stage announces itself through OnStage (even ones with no progress
+// each stage announces itself through the tracker's OnBegin (even ones with no progress
 // line), so a log marker exists for every stage a failure can name.
 func TestVerifyFailureNamesTheCheckAndStagesAnnounceThemselves(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +109,7 @@ func TestVerifyFailureNamesTheCheckAndStagesAnnounceThemselves(t *testing.T) {
 
 	var announced []string
 	p := verifyPipeline(&fakeRunner{})
-	p.onStage = func(kind, name string) { announced = append(announced, kind+":"+name) }
+	p.stages.OnBegin = func(kind, name string) { announced = append(announced, kind+":"+name) }
 	err := p.Run(context.Background(), verifyConfig(t, srv.URL, "20ms"))
 
 	var se *StageError

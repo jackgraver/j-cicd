@@ -181,9 +181,8 @@ func Rollback(ctx context.Context, st *store.Store, t Target, opts Options) (sto
 		if err != nil {
 			return &ConfigError{Err: err}
 		}
-		p := pipeline.New(dir, pipeline.Options{Runner: runnerFor(opts, env.out), Logger: env.log, Progress: env.stages, OnStage: env.onStage, Detail: env.detail})
+		p := pipeline.New(dir, pipeline.Options{Runner: runnerFor(opts, env.out), Logger: env.log, Progress: env.stages, Stages: env.tracker, Detail: env.detail})
 		err = p.Rollback(ctx, cfg)
-		recordStages(env.run, p.Stages())
 		if err != nil {
 			if ctx.Err() != nil {
 				return fmt.Errorf("cancelled: %w", err)
@@ -231,10 +230,14 @@ type runEnv struct {
 	// stages is where the pipeline writes its stage lines: the concise
 	// stream, or nil.
 	stages io.Writer
-	// onStage is called as each pipeline stage begins. It writes the stage's
-	// marker to the run log and discards the output kept so far, so a
-	// failure's tail is that stage's output alone.
-	onStage func(kind, name string)
+	// tracker is the run's one record of its stages. The pipeline begins
+	// and ends stages on it, and so does anything that runs a stage outside
+	// the pipeline (a merge). As each stage begins, record writes its marker
+	// to the run log, discards the output kept so far (so a failure's tail
+	// is that stage's output alone) and saves the stages to the run, so
+	// history shows a running run's progress. The list is the run's stages
+	// when it ends.
+	tracker *pipeline.StageTracker
 	// detail receives lines that explain a stage's outcome but that no
 	// command printed: the failure tail includes them.
 	detail io.Writer
@@ -286,25 +289,21 @@ func record(ctx context.Context, st *store.Store, r store.Run, opts Options, wha
 	// alike), because `logs --stage` and a failure's tail rely on them. A
 	// stage that prints no progress line still gets one and still starts a
 	// fresh tail, so the tail never shows an earlier stage's output.
-	env := &runEnv{out: cmdOut, log: logger, progress: progress, run: &h.Run, stages: progress}
-	var stageStart time.Time
-	env.onStage = func(kind, name string) {
+	tracker := &pipeline.StageTracker{}
+	tracker.OnBegin = func(kind, name string) {
 		tail.reset()
 		runlog.WriteStageMarker(h.Log, kind, name)
-		// Record the stage now, not when the run ends, so history and the
-		// dashboard show a running run's progress. The final list from the
-		// pipeline replaces this one (see recordStages).
-		now := time.Now()
-		if n := len(h.Run.Stages); n > 0 && h.Run.Stages[n-1].Status == pipeline.StageRunning {
-			h.Run.Stages[n-1].Status = pipeline.StageOK
-			h.Run.Stages[n-1].Seconds = now.Sub(stageStart).Round(100 * time.Millisecond).Seconds()
-		}
-		h.Run.Stages = append(h.Run.Stages, store.RunStage{Name: name, Kind: kind, Status: pipeline.StageRunning})
-		stageStart = now
+		// Saved now, not only when the run ends, so history and the
+		// dashboard show a running run's progress (and a killed run where
+		// it stopped).
+		h.Run.Stages = runStages(tracker.Stages())
 		_ = h.Save() // progress only: the final record is written by Finish
 	}
-	env.detail = tail
+	env := &runEnv{out: cmdOut, log: logger, progress: progress, run: &h.Run, stages: progress, tracker: tracker, detail: tail}
 	runErr := fn(env)
+	// Whatever began a stage has ended it by now (a pipeline ends its last
+	// one as Run returns), so this is every stage with its outcome.
+	h.Run.Stages = runStages(tracker.Stages())
 
 	status := store.StatusSuccess
 	switch {
@@ -354,17 +353,18 @@ func failureOf(ctx context.Context, err error, tail []string) *store.RunFailure 
 	return f
 }
 
-// recordStages copies the pipeline's stage results into the run.
-func recordStages(run *store.Run, stages []pipeline.StageResult) {
-	run.Stages = nil // the live list onStage kept; this one has the outcomes
+// runStages is the stages as the run records them.
+func runStages(stages []pipeline.StageResult) []store.RunStage {
+	var out []store.RunStage
 	for _, s := range stages {
 		rs := store.RunStage{Name: s.Name, Kind: s.Kind, Status: s.Status, Seconds: s.Duration.Round(100 * time.Millisecond).Seconds(), TimedOut: s.TimedOut}
 		if s.ExitCode >= 0 {
 			code := s.ExitCode
 			rs.ExitCode = &code
 		}
-		run.Stages = append(run.Stages, rs)
+		out = append(out, rs)
 	}
+	return out
 }
 
 func tailLinesOf(t *tailWriter) []string {
@@ -475,11 +475,10 @@ func execute(ctx context.Context, dir string, cfg *config.Config, revision strin
 		Runner:      runnerFor(opts, env.out, stepEnv(revision)...),
 		Logger:      env.log,
 		Progress:    env.stages,
-		OnStage:     env.onStage,
+		Stages:      env.tracker,
 		Detail:      env.detail,
 	})
 	err := p.Run(ctx, cfg)
-	recordStages(env.run, p.Stages())
 	for _, img := range p.Images() {
 		env.run.Images = append(env.run.Images, store.RunImage{Name: img.Name, Repository: img.Repository, Tags: img.Tags, Digest: img.Digest})
 	}

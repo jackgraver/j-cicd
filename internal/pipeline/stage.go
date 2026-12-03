@@ -83,33 +83,48 @@ type timeoutError struct{ after time.Duration }
 
 func (e *timeoutError) Error() string { return fmt.Sprintf("timed out after %s", e.after) }
 
-// Stages returns the stages the last Run started, in order.
-func (p *Pipeline) Stages() []StageResult { return p.stages }
+// StageTracker is the one record of a run's stages: which have begun, in
+// order, and how each ended. A pipeline begins and ends its stages on it;
+// a caller that runs stages of its own around a pipeline (a merge's trial
+// and GitHub merge) shares the same tracker, so every stage of a run is in
+// one list.
+type StageTracker struct {
+	// OnBegin, if set, is called as each stage begins (kind is one of the
+	// Kind* constants, name the step or image or target), after the previous
+	// stage has been closed, so Stages already includes the new one. It is
+	// how a caller marks where a stage's output starts and saves progress.
+	OnBegin func(kind, name string)
+	stages  []StageResult
+}
 
-// stage starts a new stage, closing the previous one as passed. Whatever
+// Stages returns the stages begun so far, in order.
+func (t *StageTracker) Stages() []StageResult { return t.stages }
+
+// Begin starts a new stage, closing the previous one as passed. Whatever
 // fails next is attributed to it until another begins.
-func (p *Pipeline) stage(kind, name string) {
-	p.closeStage(nil)
-	p.stages = append(p.stages, StageResult{Name: name, Kind: kind, Status: StageRunning, Started: time.Now(), ExitCode: -1})
-	if p.onStage != nil {
-		p.onStage(kind, name)
+func (t *StageTracker) Begin(kind, name string) {
+	t.End(nil)
+	t.stages = append(t.stages, StageResult{Name: name, Kind: kind, Status: StageRunning, Started: time.Now(), ExitCode: -1})
+	if t.OnBegin != nil {
+		t.OnBegin(kind, name)
 	}
 }
 
-// currentStage is the name of the stage most recently begun.
-func (p *Pipeline) currentStage() string {
-	if len(p.stages) == 0 {
+// Current is the name of the stage most recently begun.
+func (t *StageTracker) Current() string {
+	if len(t.stages) == 0 {
 		return ""
 	}
-	return p.stages[len(p.stages)-1].Name
+	return t.stages[len(t.stages)-1].Name
 }
 
-// closeStage ends the running stage: failed if err is non-nil, else passed.
-func (p *Pipeline) closeStage(err error) {
-	if len(p.stages) == 0 {
+// End ends the running stage, if there is one: failed if err is non-nil
+// (with the exit code and timeout a *StageError carries), else passed.
+func (t *StageTracker) End(err error) {
+	if len(t.stages) == 0 {
 		return
 	}
-	s := &p.stages[len(p.stages)-1]
+	s := &t.stages[len(t.stages)-1]
 	if s.Status != StageRunning {
 		return
 	}
@@ -124,3 +139,10 @@ func (p *Pipeline) closeStage(err error) {
 		s.ExitCode, s.TimedOut = se.ExitCode, se.TimedOut
 	}
 }
+
+// Stages returns the stages the last Run started, in order.
+func (p *Pipeline) Stages() []StageResult { return p.stages.Stages() }
+
+func (p *Pipeline) stage(kind, name string) { p.stages.Begin(kind, name) }
+func (p *Pipeline) currentStage() string    { return p.stages.Current() }
+func (p *Pipeline) closeStage(err error)    { p.stages.End(err) }

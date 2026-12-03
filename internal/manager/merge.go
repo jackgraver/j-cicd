@@ -75,8 +75,7 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 		// lock, so the checkout is unique to this run.
 		snapDir := filepath.Join(st.Root(), "snapshots", fmt.Sprintf("%s-merge-%d-%d", t.Name, os.Getpid(), time.Now().UnixNano()))
 
-		start := time.Now()
-		env.onStage(pipeline.KindMerge, mergeStageTrial)
+		env.tracker.Begin(pipeline.KindMerge, mergeStageTrial)
 		prep, err := trialMerge(ctx, snapDir, m, env)
 		if err == nil && len(prep.cfg.Steps) == 0 {
 			// Merging "because nothing failed" would be merging untested.
@@ -84,23 +83,21 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 			err = pipeline.NewStageError(pipeline.KindMerge, mergeStageTrial,
 				fmt.Errorf("the merged config has no steps:, so nothing would be tested before merging PR #%d; nothing was merged", number))
 		}
-		trial := finishStage(env, start, err)
+		env.tracker.End(err)
 		if err != nil {
 			return err
 		}
 		defer prep.cleanup()
 
 		opts.StepsOnly = true
-		err = execute(ctx, prep.dir, prep.cfg, headRev, opts, env)
-		env.run.Stages = append([]store.RunStage{trial}, env.run.Stages...)
-		if err != nil {
+		// The steps' stages follow the trial's on the run's one tracker.
+		if err := execute(ctx, prep.dir, prep.cfg, headRev, opts, env); err != nil {
 			return err
 		}
 
-		start = time.Now()
-		env.onStage(pipeline.KindMerge, mergeStageGitHub)
+		env.tracker.Begin(pipeline.KindMerge, mergeStageGitHub)
 		err = mergeOnGitHub(ctx, m.dir, remote, m.prs, pr, method, head, base, env)
-		finishStage(env, start, err)
+		env.tracker.End(err)
 		return err
 	})
 }
@@ -353,26 +350,6 @@ func mergeOnGitHub(ctx context.Context, dir, remote string, prs PullRequests, pr
 	env.run.PR.MergeCommit = after.MergeCommitSHA()
 	env.log.Printf("merged PR #%d into %s as %s", pr.Number, pr.BaseRefName, short(after.MergeCommitSHA()))
 	return nil
-}
-
-// finishStage ends the stage onStage last began, which runs outside the
-// pipeline, as failed (err) or passed, and returns it.
-func finishStage(env *runEnv, start time.Time, err error) store.RunStage {
-	n := len(env.run.Stages)
-	if n == 0 {
-		return store.RunStage{}
-	}
-	s := &env.run.Stages[n-1]
-	s.Seconds = time.Since(start).Round(100 * time.Millisecond).Seconds()
-	s.Status = pipeline.StageOK
-	if err != nil {
-		s.Status = pipeline.StageFailed
-		var se *pipeline.StageError
-		if errors.As(err, &se) {
-			s.TimedOut = se.TimedOut
-		}
-	}
-	return *s
 }
 
 // gitStream runs git in dir with its output sent to w (the run log), for a
