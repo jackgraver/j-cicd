@@ -65,7 +65,7 @@ func TestHistoryLastAndLimit(t *testing.T) {
 	}
 	count := func(args ...string) int {
 		var runs []map[string]any
-		out, _, err := dispatch(t, append([]string{"history", "histproj", "--json"}, args...)...)
+		out, _, err := dispatch(t, append([]string{"history", "histproj", "-o", "json"}, args...)...)
 		if err != nil {
 			t.Fatal(err)
 		}

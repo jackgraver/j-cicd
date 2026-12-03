@@ -173,11 +173,11 @@ func TestAppStartExitCodes(t *testing.T) {
 }
 
 func TestParseOutputFlags(t *testing.T) {
-	inv, _, err := parse("build", "app", "--json", "-v", "--plan")
+	inv, _, err := parse("build", "app", "-o", "json", "-v", "--plan")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o := inv.output; !o.JSON || !o.Verbose || !inv.plan.Plan || o.Quiet {
+	if o := inv.output; !inv.json() || !o.Verbose || !inv.plan.Plan || o.Quiet {
 		t.Errorf("parsed = %+v, plan %v", o, inv.plan.Plan)
 	}
 }

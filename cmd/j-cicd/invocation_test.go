@@ -11,12 +11,15 @@ import (
 
 func testInvocation(out outputFlags) (*invocation, *bytes.Buffer, *bytes.Buffer) {
 	var stdout, stderr bytes.Buffer
+	if out.Output == "" {
+		out.Output = outputText
+	}
 	return &invocation{Call: &cli.Call{Stdout: &stdout, Stderr: &stderr}, output: out}, &stdout, &stderr
 }
 
 func TestInvocationFailPrintsJSONOnlyForMachines(t *testing.T) {
 	err := cli.UsageError(errors.New("bad"))
-	for _, out := range []outputFlags{{JSON: true}, {Brief: true}} {
+	for _, out := range []outputFlags{{Output: outputJSON}, {Output: outputBrief}} {
 		inv, stdout, stderr := testInvocation(out)
 		if got := inv.fail(err, "p"); got != err {
 			t.Errorf("fail returned %v, want the error itself", got)
@@ -32,23 +35,23 @@ func TestInvocationFailPrintsJSONOnlyForMachines(t *testing.T) {
 	inv, stdout, _ := testInvocation(outputFlags{})
 	_ = inv.fail(err, "p")
 	if stdout.Len() != 0 {
-		t.Errorf("without --json stdout got %q", stdout)
+		t.Errorf("with -o text stdout got %q", stdout)
 	}
 }
 
 func TestInvocationOutputMode(t *testing.T) {
-	inv, _, _ := testInvocation(outputFlags{Quiet: true, Verbose: true})
+	inv, _, _ := testInvocation(outputFlags{Quiet: true})
 	if echo, progress := inv.outputMode(); echo != nil || progress != nil {
-		t.Error("--quiet should silence both")
+		t.Error("-q should silence both")
 	}
 	inv, _, stderr := testInvocation(outputFlags{Verbose: true})
 	if echo, progress := inv.outputMode(); echo != stderr || progress != nil {
 		t.Error("-v should stream everything to stderr")
 	}
 	// Tests don't run at a terminal, so this is the concise form.
-	inv, _, stderr = testInvocation(outputFlags{JSON: true})
+	inv, _, stderr = testInvocation(outputFlags{Output: outputJSON})
 	if echo, progress := inv.outputMode(); echo != nil || progress != stderr {
-		t.Error("--json should get stage lines on stderr")
+		t.Error("-o json should get stage lines on stderr")
 	}
 }
 
@@ -71,14 +74,14 @@ func TestUsageFailedPrintsJSONForOutputCommands(t *testing.T) {
 		parsed bool
 		json   bool
 	}{
-		// The flag package stops at --nope, so --json after it is
+		// The flag package stops at --nope, so -o after it is
 		// unparsed; the raw arguments still ask for JSON.
-		{sharedOutput, []string{"--nope", "--json"}, false, true},
-		{sharedOutput, []string{"--nope", "--brief"}, false, true},
-		{sharedOutput, []string{"--nope", "--json=false"}, false, false},
+		{sharedOutput, []string{"--nope", "-o", "json"}, false, true},
+		{sharedOutput, []string{"--nope", "-o=brief"}, false, true},
+		{sharedOutput, []string{"--nope", "-o", "text"}, false, false},
 		{sharedOutput, []string{"--nope"}, false, false},
-		// A command with its own --json (list, history) keeps plain errors.
-		{0, []string{"--nope", "--json"}, false, false},
+		// A command with its own -o (list, history) keeps plain errors.
+		{0, []string{"--nope", "-o", "json"}, false, false},
 	}
 	for _, tc := range cases {
 		inv, stdout, _ := testInvocation(outputFlags{})
@@ -88,11 +91,28 @@ func TestUsageFailedPrintsJSONForOutputCommands(t *testing.T) {
 			t.Errorf("%+v: printed JSON %v, want %v (%q)", tc, got, tc.json, stdout)
 		}
 	}
-	// Parsed flags are trusted as parsed: "--commit --json" sets --commit.
+	// Parsed flags are trusted as parsed: "--commit -o" sets --commit.
 	inv, stdout, _ := testInvocation(outputFlags{})
 	inv.shared = sharedOutput
-	inv.usageFailed([]string{"--commit", "--json"}, true, err)
+	inv.usageFailed([]string{"--commit", "-o", "json"}, true, err)
 	if stdout.Len() != 0 {
-		t.Errorf("printed %q though --json was --commit's value", stdout)
+		t.Errorf("printed %q though -o was --commit's value", stdout)
+	}
+}
+
+func TestOutputFlagsAreChecked(t *testing.T) {
+	for _, args := range [][]string{
+		{"build", "-o", "yaml"}, {"build", "-v", "-q"}, {"list", "-o", "brief"}, {"history", "-o", "x"},
+		// Gone: -o and -v/-q replace them.
+		{"build", "--json"}, {"deploy", "--brief"}, {"check", "--quiet"}, {"check", "--verbose"},
+		{"list", "--json"}, {"build", "--output", "json"},
+	} {
+		if _, _, err := parse(args...); cli.ExitCode(err) != cli.ExitUsage {
+			t.Errorf("%q: err = %v, want a usage error", args, err)
+		}
+	}
+	inv, _, err := parse("build", "-o=brief", "-q")
+	if err != nil || !inv.brief() || !inv.output.Quiet {
+		t.Errorf("build -o=brief -q: %+v, %v", inv.output, err)
 	}
 }

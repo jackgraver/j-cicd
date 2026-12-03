@@ -1,16 +1,14 @@
 package main
 
-import (
-	"strconv"
-	"strings"
-)
+import "strings"
 
-// hasBoolFlag reports whether args set the boolean flag name. It's for
-// args that failed to parse: the flag package stops at the bad flag, so
-// one given after it was never set, but the caller still asked for it.
-func hasBoolFlag(args []string, want string) bool {
-	set := false
-	for _, a := range args {
+// flagValue is the value args give the string flag name, or "" if they
+// don't. It's for args that failed to parse: the flag
+// package stops at the bad flag, so one given after it was never set, but
+// the caller still asked for it.
+func flagValue(args []string, want string) string {
+	value := ""
+	for i, a := range args {
 		flagName, ok := strings.CutPrefix(a, "--")
 		if !ok {
 			flagName, ok = strings.CutPrefix(a, "-")
@@ -18,17 +16,15 @@ func hasBoolFlag(args []string, want string) bool {
 		if !ok {
 			continue
 		}
-		name, value, hasValue := strings.Cut(flagName, "=")
-		if name != want {
-			continue
-		}
-		if !hasValue {
-			set = true
-		} else if b, err := strconv.ParseBool(value); err == nil {
-			// The flag package accepts any strconv.ParseBool spelling.
-			set = b
+		name, v, hasValue := strings.Cut(flagName, "=")
+		switch {
+		case name != want:
+		case hasValue:
+			value = v
+		case i+1 < len(args):
+			value = args[i+1]
 		}
 	}
 	// The last one wins, as it does for the flag package.
-	return set
+	return value
 }

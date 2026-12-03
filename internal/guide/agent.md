@@ -11,14 +11,14 @@ suggests the nearest one.
 
 `j-cicd guide --short` prints just this section; the rest is by topic.
 
-- Deploy: `j-cicd deploy <name> --brief` plans, then runs pinned to the
+- Deploy: `j-cicd deploy <name> -o brief` plans, then runs pinned to the
   planned commit. To ask the user first, `j-cicd deploy <name> --plan`.
 - Ask the user before a production deploy unless they already said to deploy.
-- Merge a PR: `j-cicd merge <name> <pr> --brief` tests the PR merged into its
+- Merge a PR: `j-cicd merge <name> <pr> -o brief` tests the PR merged into its
   base with the config's steps and merges it on GitHub only if they pass.
   Never merge with `gh pr merge` or the GitHub UI. `--deploy` then deploys it.
-- To only check a branch: `j-cicd check <name> --ref <branch> --brief`.
-- `--brief` prints one line on success (`ok <name> <rev> deployed verified
+- To only check a branch: `j-cicd check <name> --ref <branch> -o brief`.
+- `-o brief` prints one line on success (`ok <name> <rev> deployed verified
   43s`) and only the failure object on failure. Read `failure.tail` first.
 - Failures, `logs`, `history --last`: see "When a run fails". Undo: `rollback`.
 - Never build images by hand or ssh to the VPS to deploy, and never pull or
@@ -53,10 +53,10 @@ and builds the images and artifacts, `deploy` ships, `merge` merges a PR,
 `rollback` undoes a deploy. There is no `run`.
 
     j-cicd deploy <name> --plan              # review the commit, steps, deploy host
-    j-cicd deploy <name> --commit <rev> --json   # <rev> = the plan's revision
+    j-cicd deploy <name> --commit <rev> -o json   # <rev> = the plan's revision
 
 When the user has already said to deploy, do it in one call:
-`j-cicd deploy <name> [--brief|--json]` resolves the plan once, prints its key
+`j-cicd deploy <name> [-o brief|-o json]` resolves the plan once, prints its key
 lines (commit, images or files, host) to stderr, and runs pinned to that
 commit. That pin needs `branch:` in the config; without it the run builds the
 working tree as it is when it starts, so a commit made in between would ship
@@ -65,25 +65,28 @@ user in between. A plan problem (dirty tree, no per-commit tag) is reported as
 `error_kind: "refused"`: fix what it names. A project without a `deploy:`
 section has nothing to deploy (usage error).
 
-`--brief` (on `build`, `deploy`, `rollback`, `check`, `merge`) keeps the output small: one
+Output is two separate choices. `-o text|json|brief` says what stdout
+carries (`text`, the default, is nothing for a run and the plan for
+`--plan`); `-v` and `-q` say how much prose goes on stderr. `-o brief` (on
+`check`, `build`, `deploy`, `merge`, `rollback`) keeps the output small: one
 stdout line when the run passes, e.g. `ok simple-track 7b2eed0ec256 deployed
 verified 43s`, and only a failure object (`failure`, `next`, `exit_code`)
-when it doesn't. `--json` is the full record.
+when it doesn't. `-o json` is the full record.
 
 `--commit` ties the deploy to what you reviewed: it builds exactly that commit
 (it must be in the release branch's history, and needs `branch:`), even if
 the branch has moved since the plan; an earlier commit redeploys an older
-release. Use `--json` rather than `--quiet`: the
+release. Use `-o json` rather than `-q`: the
 result object says whether it passed, what stage failed, the digests and
 whether it was deployed. A `verify:` stage already checks the live site, so
 don't add a curl of your own.
 
 1. `j-cicd deploy <name|dir> --plan` shows the commit, steps, images, deploy
    host and verify URLs without doing anything. Exit 1 means a PROBLEM
-   would refuse the deploy. `--plan --json` is machine-readable.
+   would refuse the deploy. `--plan -o json` is machine-readable.
 2. `j-cicd deploy <name|dir>` runs the pipeline. Without a terminal it prints
    one line per stage and the failing stage's last lines. `-v` streams
-   everything, `--quiet` prints only the final status, `--json` prints one
+   everything, `-q` prints only the final status, `-o json` prints one
    result object on stdout.
 3. `j-cicd build <name|dir>` builds only (steps, images, artifacts; nothing
    published); `build --push` also pushes the images, without deploying.
@@ -108,7 +111,7 @@ branch, so it can't check a PR. Use `j-cicd check <name>`: it runs
 only the `steps:` from `.cicd.yaml` (no images, push or deploy) against the
 directory as it is on disk, or with `--ref <branch|sha>` against a clean
 checkout of that commit using the config committed there. It is recorded in
-history as a `check` run, and takes `--brief`, `--json` and `-v` like `build`.
+history as a `check` run, and takes `-o brief`, `-o json` and `-v` like `build`.
 
 ## Merging a pull request
 
@@ -135,7 +138,7 @@ of every merge. It:
 
 `j-cicd merge <name> <pr> --plan` shows the PR, its head, the base commit,
 whether it merges cleanly and the steps the merged config would run, without
-running or merging anything; a PROBLEM exits 1 (`--json` for an object with
+running or merging anything; a PROBLEM exits 1 (`-o json` for an object with
 `problems`, `steps`, `head`, `base_commit`, `merges_cleanly`).
 
 `--method merge|squash|rebase` (default `merge`) picks how GitHub merges.
@@ -143,8 +146,8 @@ GitHub's own rules still apply: if branch protection makes it wait (required
 reviews or checks, a merge queue), the stage fails saying the PR wasn't merged.
 The run is recorded as kind `merge` with a `pr` object (`number`, `base`,
 `base_commit`, `head`, `method`, `merged`, `merge_commit`), and takes
-`--brief` (`ok <name> <head> merged #12 <merge-commit> 40s`), `--json`,
-`-v` and `--quiet`.
+`-o brief` (`ok <name> <head> merged #12 <merge-commit> 40s`), `-o json`,
+`-v` and `-q`.
 
 `--deploy` deploys the merge commit straight after, as `j-cicd deploy` would
 (needs `branch:`, `deploy:` and a release branch fetched from the remote
@@ -167,7 +170,7 @@ the PR merged, so fix forward or `rollback`.
 
 ## When a run fails
 
-`--json` prints one object even on failure. Read it before the logs:
+`-o json` prints one object even on failure. Read it before the logs:
 
 - `failure` says what stopped the run: `kind` (step, build, push, deploy,
   verify, docker-check, artifacts, merge, config, cancelled), `stage` (the step or
@@ -182,7 +185,7 @@ the PR merged, so fix forward or `rollback`.
 - With no run recorded (unknown project, bad flag, busy project) the object is
   `{"status":"error","error_kind":"usage|config|not_found|busy|refused|internal",
   "error":...,"exit_code":N}`.
-- `history --json` has the same `failure` and `stages` for earlier runs;
+- `history -o json` has the same `failure` and `stages` for earlier runs;
   `history <name> --last` (or `--limit N`) keeps it to the latest. `check`
   runs are left out of `history`, `list`, the dashboard and `logs <name>` so
   the latest run is the latest release; `history --checks` includes them and
@@ -228,4 +231,4 @@ terminal), `version` prints the version, `guide` prints this text.
 
 0 ok; 1 pipeline failed or cancelled; 2 usage error; 3 config could not be
 loaded. With a pipe (`| tail`) `$?` is the pipe's; use `set -o pipefail` or
-`--json` (its `exit_code` is the status j-cicd returned).
+`-o json` (its `exit_code` is the status j-cicd returned).

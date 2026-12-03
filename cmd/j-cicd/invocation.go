@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 
@@ -18,9 +20,9 @@ const (
 	// sharedConfig is --config: the pipeline config, when it isn't
 	// <project-dir>/.cicd.yaml.
 	sharedConfig uint = 1 << iota
-	// sharedOutput is --json, --brief, --quiet and -v: what goes on
-	// stdout and how much prose goes on stderr. Usage errors of a
-	// command that has it are a JSON object on stdout too.
+	// sharedOutput is -o (what goes on stdout) and -v/-q (how much
+	// prose goes on stderr). Usage errors of a command that has it are a
+	// JSON object on stdout with -o json or -o brief.
 	sharedOutput
 	// sharedPlan is --plan: say what would happen, do nothing.
 	sharedPlan
@@ -30,11 +32,30 @@ type configFlag struct {
 	Config string `flag:"config" value:"path" help:"path to pipeline config (default: <project-dir>/.cicd.yaml)"`
 }
 
+// The values of -o.
+const (
+	outputText  = "text"
+	outputJSON  = "json"
+	outputBrief = "brief"
+)
+
 type outputFlags struct {
-	JSON    bool `flag:"json" help:"print the result as one JSON object on stdout (run id, status, commit, pushed image digests)"`
-	Brief   bool `flag:"brief" help:"print one line on stdout when it passes, or only the failure object (stage, kind, exit code, tail, next) when it doesn't"`
-	Quiet   bool `flag:"quiet" help:"print nothing but the final status (output is still recorded; see j-cicd logs)"`
-	Verbose bool `flag:"verbose,v" help:"stream every command's output (the default at a terminal; elsewhere only stage lines and a failure's last lines are shown)"`
+	Output  string `flag:"o" value:"text|json|brief" help:"what stdout carries: text (nothing for a run, the plan for --plan), json (one result object, even on failure), or brief (one line when it passes, only the failure object when it doesn't; a plan prints text)"`
+	Verbose bool   `flag:"v" help:"stderr streams every command's output (the default at a terminal with -o text; elsewhere only stage lines and a failure's last lines)"`
+	Quiet   bool   `flag:"q" help:"stderr carries nothing but the final status (the output is still recorded; see j-cicd logs)"`
+}
+
+// check refuses an -o j-cicd doesn't have, and -v with -q.
+func (o outputFlags) check() error {
+	switch o.Output {
+	case outputText, outputJSON, outputBrief:
+	default:
+		return fmt.Errorf("-o %q: use text, json or brief", o.Output)
+	}
+	if o.Verbose && o.Quiet {
+		return errors.New("-v and -q can't be combined")
+	}
+	return nil
 }
 
 type planFlag struct {
@@ -58,7 +79,7 @@ type invocation struct {
 // newInvocation is the dispatcher's App.Shared: the invocation for cmd,
 // and the shared flag structs to bind for it.
 func newInvocation(cmd *cli.Command[*invocation], call *cli.Call) (*invocation, []any) {
-	inv := &invocation{Call: call, shared: cmd.Shared}
+	inv := &invocation{Call: call, shared: cmd.Shared, output: outputFlags{Output: outputText}}
 	var shared []any
 	if cmd.Shared&sharedConfig != 0 {
 		shared = append(shared, &inv.config)
@@ -72,8 +93,17 @@ func newInvocation(cmd *cli.Command[*invocation], call *cli.Call) (*invocation, 
 	return inv, shared
 }
 
+// validate is the dispatcher's App.Validate: the shared flags' checks.
+func (inv *invocation) validate() error {
+	if inv.shared&sharedOutput != 0 {
+		return inv.output.check()
+	}
+	return nil
+}
+
 // usageFailed is the dispatcher's App.UsageFailed: a command that takes
-// the output flags prints a usage mistake as a --json error object too.
+// the output flags prints a usage mistake as a JSON error object too,
+// with -o json or -o brief.
 // If the flags didn't parse, the shared ones may be only partly set (the
 // flag package stops at the bad one), so the raw arguments decide.
 func (inv *invocation) usageFailed(args []string, parsed bool, err error) {
@@ -81,8 +111,7 @@ func (inv *invocation) usageFailed(args []string, parsed bool, err error) {
 		return
 	}
 	if !parsed {
-		inv.output.JSON = hasBoolFlag(args, "json")
-		inv.output.Brief = hasBoolFlag(args, "brief")
+		inv.output.Output = flagValue(args, "o")
 	}
 	_ = inv.fail(err, "")
 }
@@ -100,22 +129,25 @@ func (inv *invocation) store() (*store.Store, error) {
 	return st, nil
 }
 
-// machine reports whether stdout is for a program: --json or --brief.
-func (inv *invocation) machine() bool { return inv.output.JSON || inv.output.Brief }
+// json and brief report what -o asked stdout to carry; machine whether
+// that is for a program (either of them).
+func (inv *invocation) json() bool    { return inv.output.Output == outputJSON }
+func (inv *invocation) brief() bool   { return inv.output.Output == outputBrief }
+func (inv *invocation) machine() bool { return inv.json() || inv.brief() }
 
 // printJSON writes v to stdout as one line of JSON. Stdout carries only
 // data and stderr only prose, so a script can parse the first without
 // filtering the second.
 func (inv *invocation) printJSON(v any) error { return json.NewEncoder(inv.Stdout).Encode(v) }
 
-// fail prints err as a --json error object (with --json or --brief) and
+// fail prints err as a JSON error object (with -o json or brief) and
 // returns it, for failures before a run is recorded.
 func (inv *invocation) fail(err error, project string) error {
 	return inv.failIf(inv.machine(), err, project)
 }
 
 // failIf is fail for a caller that decides itself whether stdout wants
-// the JSON error (a plan prints JSON only for --json, not --brief).
+// the JSON error (a plan prints JSON only for -o json, not brief).
 func (inv *invocation) failIf(asJSON bool, err error, project string) error {
 	if err != nil && asJSON {
 		_ = inv.printJSON(report.ErrorOf(err, cli.ExitCode(err), project))
@@ -127,9 +159,9 @@ func (inv *invocation) failIf(asJSON bool, err error, project string) error {
 // that's everything, as it happens. Anywhere else (a pipe, an agent, a
 // log file) it's the stage lines plus the end of whatever failed, since
 // thousands of docker layer lines bury the one that matters; -v brings
-// the full stream back and --quiet drops all of it. Either way the whole
-// output is recorded (j-cicd logs). --json is a script asking, so it gets
-// the concise form even at a terminal.
+// the full stream back and -q drops all of it. Either way the whole
+// output is recorded (j-cicd logs). -o json or brief is a script asking,
+// so it gets the concise form even at a terminal.
 func (inv *invocation) outputMode() (echo, progress io.Writer) {
 	switch o := inv.output; {
 	case o.Quiet:

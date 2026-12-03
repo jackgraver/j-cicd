@@ -14,8 +14,8 @@ import (
 var guideMustMention = []string{
 	"build", "rollback", "add", "remove", "list", "history", "logs", "cancel",
 	"init", "ui", "version", "guide",
-	"--plan", "--json", "--push", "--deploy-dirty", "-v", "--quiet", "--tail",
-	"--stage", "--grep", "--raw", "--commit", "--brief", "--short", "--ref", "--last", "--limit", "--checks", "deploy", "check", "merge", "--method", "--deploy",
+	"--plan", "-o", "--push", "--deploy-dirty", "-v", "-q", "--tail",
+	"--stage", "--grep", "--raw", "--commit", "--short", "--ref", "--last", "--limit", "--checks", "deploy", "check", "merge", "--method", "--deploy",
 }
 
 // mentioned reports whether the guide names w as a command or flag: as a

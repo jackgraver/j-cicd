@@ -79,9 +79,28 @@ func cmdRemove(_ context.Context, inv *invocation, _ *noOpts) error {
 	return nil
 }
 
+// dataJSON reports whether -o of a command that prints data rather than a
+// run's result (list, history) asked for JSON rather than a table,
+// refusing a format those don't have.
+func dataJSON(output string) (bool, error) {
+	switch output {
+	case outputText:
+		return false, nil
+	case outputJSON:
+		return true, nil
+	}
+	return false, fmt.Errorf("-o %q: use text or json", output)
+}
+
 // listOpts is `list`'s flags.
 type listOpts struct {
-	JSON bool `flag:"json" help:"print projects as a JSON array on stdout"`
+	Output string `flag:"o" value:"text|json" help:"print a table (text) or the projects as a JSON array (json) on stdout"`
+}
+
+// Validate checks -o.
+func (o *listOpts) Validate(*invocation) error {
+	_, err := dataJSON(o.Output)
+	return err
 }
 
 func cmdList(_ context.Context, inv *invocation, o *listOpts) error {
@@ -97,7 +116,7 @@ func cmdList(_ context.Context, inv *invocation, o *listOpts) error {
 	if err != nil {
 		return err
 	}
-	if o.JSON {
+	if asJSON, _ := dataJSON(o.Output); asJSON {
 		type jsonProject struct {
 			Name    string      `json:"name"`
 			Dir     string      `json:"dir"`
@@ -140,14 +159,17 @@ func cmdList(_ context.Context, inv *invocation, o *listOpts) error {
 
 // historyOpts is `history`'s flags.
 type historyOpts struct {
-	Limit  int  `flag:"n,limit" value:"count" help:"show at most this many runs (0 for all)"`
-	Last   bool `flag:"last" help:"show only the most recent run (same as -n 1)"`
-	Checks bool `flag:"checks" help:"include check runs, which are left out by default so the latest run is the latest release"`
-	JSON   bool `flag:"json" help:"print runs as a JSON array on stdout (newest first)"`
+	Limit  int    `flag:"n,limit" value:"count" help:"show at most this many runs (0 for all)"`
+	Last   bool   `flag:"last" help:"show only the most recent run (same as -n 1)"`
+	Checks bool   `flag:"checks" help:"include check runs, which are left out by default so the latest run is the latest release"`
+	Output string `flag:"o" value:"text|json" help:"print a table (text) or the runs as a JSON array, newest first (json), on stdout"`
 }
 
-// Validate turns --last into -n 1, refusing it next to -n.
+// Validate turns --last into -n 1, refusing it next to -n, and checks -o.
 func (o *historyOpts) Validate(inv *invocation) error {
+	if _, err := dataJSON(o.Output); err != nil {
+		return err
+	}
 	if o.Last {
 		if inv.IsSet("n") {
 			return errors.New("--last can't be combined with -n or --limit")
@@ -172,7 +194,7 @@ func cmdHistory(_ context.Context, inv *invocation, o *historyOpts) error {
 	if o.Limit > 0 && len(runs) > o.Limit {
 		runs = runs[:o.Limit]
 	}
-	if o.JSON {
+	if asJSON, _ := dataJSON(o.Output); asJSON {
 		return inv.printJSON(report.RunsOf(runs))
 	}
 	if len(runs) == 0 {
@@ -327,7 +349,7 @@ func cmdUI(_ context.Context, inv *invocation, _ *noOpts) error {
 			return manager.Launch(st, exe, launchArgs(st, project, push)...)
 		},
 		Rollback: func(project string) error {
-			return manager.Launch(st, exe, "rollback", "--quiet", project)
+			return manager.Launch(st, exe, "rollback", "-q", project)
 		},
 	})
 }
@@ -343,11 +365,11 @@ func launchArgs(st *store.Store, project string, push bool) []string {
 		// the deploy to report.
 		if p, err := st.Project(project); err == nil {
 			if cfg, err := config.Load(p.ConfigPath(), ""); err == nil && cfg.Deploy == nil {
-				return []string{"build", "--quiet", "--push", project}
+				return []string{"build", "-q", "--push", project}
 			}
 		}
 	}
-	return []string{verb, "--quiet", project}
+	return []string{verb, "-q", project}
 }
 
 // isTerminal reports whether f is an interactive terminal.

@@ -106,7 +106,7 @@ func TestAddListRemove(t *testing.T) {
 	if code := appStart([]string{"list"}); code != cli.ExitOK {
 		t.Errorf("list exit = %d", code)
 	}
-	if code := appStart([]string{"build", "demo", "--quiet"}); code != cli.ExitOK {
+	if code := appStart([]string{"build", "demo", "-q"}); code != cli.ExitOK {
 		t.Errorf("build by name exit = %d", code)
 	}
 	if code := appStart([]string{"history", "demo"}); code != cli.ExitOK {

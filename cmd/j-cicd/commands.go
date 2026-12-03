@@ -193,13 +193,13 @@ func (inv *invocation) planFailed(err error, project string) error {
 	if configErr := (*manager.ConfigError)(nil); errors.As(err, &configErr) {
 		err = &cli.ExitError{Code: cli.ExitConfig, Err: err}
 	}
-	return inv.failIf(inv.output.JSON, err, project)
+	return inv.failIf(inv.json(), err, project)
 }
 
 // showPlan prints a --plan: plan as JSON, or its description as text.
 // Its problems fail the command with exit 1, as the command itself would.
 func (inv *invocation) showPlan(plan any, description string, problems []string, would string) error {
-	if inv.output.JSON {
+	if inv.json() {
 		if err := inv.printJSON(plan); err != nil {
 			return err
 		}
@@ -233,7 +233,7 @@ func cmdRollback(ctx context.Context, inv *invocation, _ *noOpts) error {
 }
 
 // reportRun says how a recorded run ended and maps its error to an exit
-// code. The prose goes to stderr; with --json the result is also printed
+// code. The prose goes to stderr; with -o json the result is also printed
 // to stdout as JSON, even when the run failed, so a script always has one
 // object to parse (and the exit status to go with it).
 func reportRun(inv *invocation, run store.Run, err error, failed string, project string) error {
@@ -253,11 +253,11 @@ func reportRun(inv *invocation, run store.Run, err error, failed string, project
 
 	if inv.machine() {
 		var out any
-		if run.ID != "" && inv.output.Brief && result == nil {
+		if run.ID != "" && inv.brief() && result == nil {
 			// One line, not JSON: the whole success report.
 			fmt.Fprintln(inv.Stdout, report.BriefLine(run))
 			return nil
-		} else if run.ID != "" && inv.output.Brief {
+		} else if run.ID != "" && inv.brief() {
 			out = report.BriefFailureOf(run, cli.ExitCode(result))
 		} else if run.ID != "" {
 			out = report.ResultOf(run, cli.ExitCode(result))

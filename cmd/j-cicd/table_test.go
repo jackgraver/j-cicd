@@ -72,7 +72,7 @@ func TestHelpGoesToStdoutAndExitsZero(t *testing.T) {
 func TestUsageErrorsExitTwoWithNothingOnStdout(t *testing.T) {
 	for _, args := range [][]string{
 		{"build", "--nope"}, {"build", "a", "b"}, {"run"}, {"logs"}, {"remove"}, {"list", "extra"},
-		{"list", "--json", "--nope"}, {"history", "--last", "-n", "2"}, {"version", "x"},
+		{"list", "-o", "json", "--nope"}, {"history", "--last", "-n", "2"}, {"version", "x"},
 		{"rnu"}, {},
 	} {
 		out, _, err := dispatch(t, args...)
@@ -104,14 +104,15 @@ func TestUnknownCommandSuggests(t *testing.T) {
 // didn't validate.
 func TestUsageErrorsAreJSONWithJSON(t *testing.T) {
 	for _, args := range [][]string{
-		{"build", "--nope", "--json"},
-		{"build", "--brief", "--nope"},
-		{"check", "a", "b", "--json"},
-		{"deploy", "--no-push", "--json"},
-		{"deploy", "--push", "--brief"},
-		{"merge", "app", "twelve", "--json"},
-		{"merge", "--json"},
-		{"rollback", "--json", "--config"},
+		{"build", "--nope", "-o", "json"},
+		{"build", "-o", "brief", "--nope"},
+		{"check", "a", "b", "-o", "json"},
+		{"deploy", "--no-push", "-o", "json"},
+		{"deploy", "--push", "-o=brief"},
+		{"merge", "app", "twelve", "-o", "json"},
+		{"merge", "-o", "json"},
+		{"deploy", "-o", "json", "-v", "-q"},
+		{"rollback", "-o", "json", "--config"},
 	} {
 		out, _, err := dispatch(t, args...)
 		var obj map[string]any
@@ -123,9 +124,9 @@ func TestUsageErrorsAreJSONWithJSON(t *testing.T) {
 			t.Errorf("%q: err %v, object %v", args, err, obj)
 		}
 	}
-	// list's own --json is its data format, not the shared output flags:
+	// list's own -o is its data format, not the shared output flags:
 	// a usage mistake there stays prose, as it always has.
-	if out, _, _ := dispatch(t, "list", "--json", "--nope"); out != "" {
+	if out, _, _ := dispatch(t, "list", "-o", "json", "--nope"); out != "" {
 		t.Errorf("list: stdout %q", out)
 	}
 }
