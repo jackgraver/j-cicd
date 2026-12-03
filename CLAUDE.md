@@ -403,7 +403,7 @@ output depends on who is reading:
   `run.json`, so it survives the process and appears in `history --json`.
   Code: `pipeline.StageError`/`Stages()` (`internal/pipeline/stage.go`),
   `failureOf` in `internal/manager/manager.go`, cleaning in
-  `internal/manager/ansi.go`.
+  `internal/runlog/clean.go`, the JSON objects in `internal/report`.
 - **`--json`** (`run`, `rollback`, `list`, `history`) prints machine-readable
   results on stdout — for `run` one object with `id`, `status`, `error`,
   `revision`, `images` (name, repository, tags, `digest`), `deployed`,
@@ -471,17 +471,31 @@ builds without pushing.
   - `main.go` stays minimal: it only calls `appStart()`.
   - `app.go` owns application startup, dispatches `os.Args` to a
     subcommand, and is the **only** place that calls `os.Exit` — subcommands
-    return errors (optionally wrapped in `exitError` to pick an exit code)
+    return errors (optionally wrapped in `cli.ExitError` to pick an exit code)
     so deferred cleanup still runs and the future failure-investigation
     agent is reachable after a failure.
   - `commands.go` — CLI flag parsing per subcommand (`run`, `init`,
-    `version`), and all user-facing reporting for them; `jsonout.go` is
-    the `--json` encoding.
+    `version`), and all user-facing reporting for them; `jsonout.go`
+    prints `--json` output (the objects themselves are `internal/report`).
 - `cmd/j-cicd-agent/` — `package main` for the VPS agent, same
   `main.go`/`app.go`/`commands.go` split and the same "only `app.go` exits"
   rule (so the deploy lock is always released).
-- `internal/cli/` — argument parsing shared by both binaries (flags on
-  either side of positionals) and the version fallback.
+- `internal/cli/` — what both binaries share at the command boundary:
+  argument parsing (flags on either side of positionals), the version
+  fallback, and the exit codes with `ExitError`/`UsageError`/`ExitCode`
+  (`exit.go`).
+- `internal/execx/` — running external commands: the `CommandRunner` /
+  `InputRunner` seam plus the real `exec`-based `ExecRunner`;
+  `runner_unix.go` adds process-group cancellation. Both the pipeline and
+  the agent use it, so the agent doesn't depend on `internal/pipeline`.
+- `internal/runlog/` — the run log's format: stage markers
+  (`marker.go`, written by the manager), cleaning a line of ANSI codes and
+  progress-bar redraws (`clean.go`), and the `logs` filters — `--stage`,
+  `--grep`, `--tail`, `--plain` (`filter.go`).
+- `internal/report/` — the `--json` objects (run, result, error), the
+  `--brief` line and failure object, and the `next` commands. The JSON
+  schema is the tool's public API, so everything that emits it builds it
+  here.
 - `internal/config/` — `.cicd.yaml` schema, loading, defaulting, validation
   (`config.go`), and the `deploy:` section (`deploy.go`).
 - `internal/pipeline/` — runs a project's steps in order, stops on first
@@ -495,8 +509,6 @@ builds without pushing.
     for a local deploy).
   - `artifacts.go` — checking and hashing `artifacts:` after the steps,
     and the tar stream a deploy sends them in.
-  - `runner.go` — the `CommandRunner` seam plus the real `exec`-based
-    implementation; `runner_unix.go` adds process-group cancellation.
 - `internal/agent/` — the VPS side: agent config (`config.go`), the
   deploy/health-wait/rollback sequence (`agent.go`), the `pre_swap` hook
   (`preswap.go`), files projects — blob store, atomic install, drift
@@ -539,7 +551,7 @@ builds without pushing.
 - All process-level I/O (printing, exiting, signal handling) belongs at the
   command boundary in `cmd/j-cicd` / `cmd/j-cicd-agent`, so the logic underneath stays callable
   and testable. Progress output goes through `log` to stderr.
-- Anything that shells out goes through `pipeline.CommandRunner`, and
+- Anything that shells out goes through `execx.CommandRunner`, and
   anything long-running takes a `context.Context` as its first parameter.
 - Features land with tests. The pure helpers (config validation,
   `serviceName`, the Dockerfile scan over a `t.TempDir()`) are tested
