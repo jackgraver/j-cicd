@@ -52,7 +52,8 @@ the VPS over ssh, or on this machine with `deploy.local` (j-cicd installs
 itself into `~/.local/bin` this way). `j-cicd rollback <name>` (or `R` in the
 dashboard) reverts the last deploy by hand — images or files, never the
 database — and is recorded in history as a `rollback` run. See [AGENT.md](AGENT.md) for the
-design and VPS setup. Not yet implemented: the stretch-goal
+design and VPS setup, and [docs/adr/](docs/adr/) for design decisions
+(ADR 0001: the deploy state machine). Not yet implemented: the stretch-goal
 failure-investigation agent.
 
 j-cicd is project-agnostic by design: it takes a project directory and that
