@@ -84,3 +84,26 @@ func TestHistoryLastAndLimit(t *testing.T) {
 		t.Errorf("default gave %d runs", n)
 	}
 }
+
+// Every release command plans; a plan's problem is exit 1 with the plan
+// still on stdout, and nothing is recorded.
+func TestPlanOnEveryReleaseCommand(t *testing.T) {
+	dir := project(t, "name: plans\nsteps:\n  - name: hi\n    run: echo hi\n")
+	for _, cmd := range []string{"check", "build"} {
+		out, _, err := dispatch(t, cmd, dir, "--plan")
+		if err != nil || !strings.Contains(out, "step 1:  hi: echo hi") {
+			t.Errorf("%s --plan: %v\n%s", cmd, err, out)
+		}
+	}
+	out, _, err := dispatch(t, "rollback", dir, "--plan")
+	if cli.ExitCode(err) != cli.ExitFailure || !strings.Contains(out, "PROBLEM:") || !strings.Contains(out, "no deploy: section") {
+		t.Errorf("rollback --plan without deploy: %v\n%s", err, out)
+	}
+	st, err := openStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runs, _ := st.Runs("plans", 0); len(runs) != 0 {
+		t.Errorf("--plan recorded %d run(s)", len(runs))
+	}
+}

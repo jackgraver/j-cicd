@@ -103,20 +103,7 @@ func cmdMerge(ctx context.Context, inv *invocation, o *mergeOpts) error {
 func mergePlan(ctx context.Context, inv *invocation, target manager.Target, o *mergeOpts) error {
 	plan, err := manager.PlanMerge(ctx, target, o.number, o.Method, o.Deploy, manager.Options{})
 	if err != nil {
-		if configErr := (*manager.ConfigError)(nil); errors.As(err, &configErr) {
-			err = &cli.ExitError{Code: cli.ExitConfig, Err: err}
-		}
-		return inv.failIf(inv.output.JSON, err, "")
+		return inv.planFailed(err, "")
 	}
-	if inv.output.JSON {
-		if err := inv.printJSON(plan); err != nil {
-			return err
-		}
-	} else {
-		fmt.Fprint(inv.Stdout, plan.Describe())
-	}
-	if len(plan.Problems) > 0 {
-		return fmt.Errorf("this merge would be refused: %s", strings.Join(plan.Problems, "; "))
-	}
-	return nil
+	return inv.showPlan(plan, plan.Describe(), plan.Problems, "this merge would be refused")
 }

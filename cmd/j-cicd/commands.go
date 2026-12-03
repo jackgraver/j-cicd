@@ -109,6 +109,13 @@ func cmdCheck(ctx context.Context, inv *invocation, o *checkOpts) error {
 	if err != nil {
 		return err
 	}
+	if inv.plan.Plan {
+		plan, err := manager.PlanCheck(ctx, st, target, o.Ref)
+		if err != nil {
+			return inv.planFailed(err, target.Name)
+		}
+		return inv.showPlan(plan, plan.Describe(), plan.Problems, "this check would fail")
+	}
 	opts := manager.Options{}
 	opts.Echo, opts.Progress = inv.outputMode()
 	run, err := manager.Check(ctx, st, target, o.Ref, opts)
@@ -170,24 +177,37 @@ func planAndDeploy(ctx context.Context, inv *invocation, st *store.Store, target
 	return runPipeline(ctx, inv, st, target, opts, "deploy failed")
 }
 
-// cmdPlan is --plan: report what the run would do, touching nothing.
+// cmdPlan is --plan of build and deploy: report what the run would do,
+// touching nothing.
 func cmdPlan(ctx context.Context, inv *invocation, st *store.Store, target manager.Target, opts manager.Options) error {
 	plan, err := manager.MakePlan(ctx, st, target, opts)
 	if err != nil {
-		if configErr := (*manager.ConfigError)(nil); errors.As(err, &configErr) {
-			err = &cli.ExitError{Code: cli.ExitConfig, Err: err}
-		}
-		return inv.failIf(inv.output.JSON, err, target.Name)
+		return inv.planFailed(err, target.Name)
 	}
+	return inv.showPlan(plan, plan.Describe(), plan.Problems, "this run would fail")
+}
+
+// planFailed reports a plan that couldn't be made: exit 3 for a config
+// that doesn't load.
+func (inv *invocation) planFailed(err error, project string) error {
+	if configErr := (*manager.ConfigError)(nil); errors.As(err, &configErr) {
+		err = &cli.ExitError{Code: cli.ExitConfig, Err: err}
+	}
+	return inv.failIf(inv.output.JSON, err, project)
+}
+
+// showPlan prints a --plan: plan as JSON, or its description as text.
+// Its problems fail the command with exit 1, as the command itself would.
+func (inv *invocation) showPlan(plan any, description string, problems []string, would string) error {
 	if inv.output.JSON {
 		if err := inv.printJSON(plan); err != nil {
 			return err
 		}
 	} else {
-		fmt.Fprint(inv.Stdout, plan.Describe())
+		fmt.Fprint(inv.Stdout, description)
 	}
-	if len(plan.Problems) > 0 {
-		return fmt.Errorf("this run would fail: %s", strings.Join(plan.Problems, "; "))
+	if len(problems) > 0 {
+		return fmt.Errorf("%s: %s", would, strings.Join(problems, "; "))
 	}
 	return nil
 }
@@ -196,6 +216,13 @@ func cmdRollback(ctx context.Context, inv *invocation, _ *noOpts) error {
 	st, target, err := inv.resolve(inv.firstArg())
 	if err != nil {
 		return err
+	}
+	if inv.plan.Plan {
+		plan, err := manager.PlanRollback(ctx, target, manager.Options{})
+		if err != nil {
+			return inv.planFailed(err, target.Name)
+		}
+		return inv.showPlan(plan, plan.Describe(), plan.Problems, "this rollback would fail")
 	}
 	// Ctrl-C cancels it like a run; the agent then puts back what was
 	// running before the rollback started.

@@ -87,7 +87,11 @@ don't add a curl of your own.
    result object on stdout.
 3. `j-cicd build <name|dir>` builds only (steps, images, artifacts; nothing
    published); `build --push` also pushes the images, without deploying.
-   `build --plan` shows what it would do. `deploy --deploy-dirty` overrides
+   `build --plan` shows what it would do.
+   Every release command takes `--plan`: `check --plan` lists the steps
+   and the source it would check, and `rollback --plan` asks the deploy
+   host's agent (`j-cicd-agent status`, read-only) what is deployed and
+   what a rollback would put back. `deploy --deploy-dirty` overrides
    the dirty-tree refusal; don't use it unasked.
 4. Only one run per project at a time: starting another while one is going
    fails on the per-project lock. `j-cicd logs <name> -f` follows a live run;
@@ -203,6 +207,9 @@ More output, only if the tail isn't enough:
 
 `j-cicd rollback <name>` reverts the last deploy: images or files, never the
 database. It never happens automatically. Running it again undoes it.
+`j-cicd rollback <name> --plan` shows first what it would revert to (the
+agent's CURRENT and PREVIOUS per service or file) without changing
+anything.
 
 Because the database stays as it is, a release with a migration is not
 undone by a rollback: before rolling one back, look at the project's

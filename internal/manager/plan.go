@@ -37,9 +37,14 @@ type Plan struct {
 	Behind   int    `json:"behind,omitempty"`
 	// Remote is the git remote the branch was fetched from: remote:, or
 	// the one the local branch tracks ("" for the local branch). Revision is the commit `deploy --commit` pins to.
-	Remote   string   `json:"remote,omitempty"`
+	Remote string `json:"remote,omitempty"`
+	// Ref is the commit-ish a check of a commit checks (check --ref).
+	Ref      string   `json:"ref,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
 	pipeline.Plan
+
+	// stepsOnly marks a check's plan, which has no release to sync or pin.
+	stepsOnly bool
 }
 
 // Describe returns the plan as text for a person (or an agent) to read.
@@ -47,6 +52,8 @@ func (p *Plan) Describe() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "plan for %q (nothing was run)\n", p.Project)
 	switch {
+	case p.Ref != "":
+		fmt.Fprintf(&b, "  source:  %s at %s, from a clean checkout with the config committed there\n", p.Ref, p.Revision)
 	case p.Branch != "" && p.Remote != "" && p.Revision != "":
 		fmt.Fprintf(&b, "  source:  %s/%s at %s (fetched just now), from a clean checkout\n", p.Remote, p.Branch, p.Revision)
 	case p.Branch != "" && p.Revision != "":
@@ -57,6 +64,9 @@ func (p *Plan) Describe() string {
 		fmt.Fprintf(&b, "  source:  %s as it is on disk (no git revision)\n", p.Dir)
 	}
 	switch {
+	case p.stepsOnly:
+		// A check publishes nothing, so how it relates to a remote
+		// doesn't matter.
 	case p.Remote != "":
 		// Built from the remote itself: only unpushed commits matter, and
 		// those come through as a warning.

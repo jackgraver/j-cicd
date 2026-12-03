@@ -37,7 +37,7 @@ type noOpts struct{}
 func commands() []*command {
 	pipeline := sharedConfig | sharedOutput
 	return []*command{
-		newCommand(command{Name: "check", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline, Interrupt: true,
+		newCommand(command{Name: "check", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline | sharedPlan, Interrupt: true,
 			Summary: "run only the steps, on the directory as on disk or a commit (--ref)"}, checkOpts{}, cmdCheck),
 		newCommand(command{Name: "build", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline | sharedPlan, Interrupt: true,
 			Summary: "run the steps and build the images and artifacts; --push publishes the images"}, buildOpts{}, cmdBuild),
@@ -45,7 +45,7 @@ func commands() []*command {
 			Summary: "build the release branch's latest commit, push, deploy and verify it"}, deployOpts{}, cmdDeploy),
 		newCommand(command{Name: "merge", Group: groupRelease, Args: "[name|dir] <pr-number>", MinArgs: 1, MaxArgs: 2, Shared: pipeline | sharedPlan, Interrupt: true,
 			Summary: "test a PR merged into its base with the steps; merge it on GitHub if they pass"}, mergeOpts{Method: github.MethodMerge}, cmdMerge),
-		newCommand(command{Name: "rollback", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline, Interrupt: true,
+		newCommand(command{Name: "rollback", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline | sharedPlan, Interrupt: true,
 			Summary: "revert the last deploy on the VPS (images or files, not the database)"}, noOpts{}, cmdRollback),
 
 		newCommand(command{Name: "ui", Group: groupProjects,
@@ -85,7 +85,8 @@ the final status. The full output is always recorded: j-cicd logs <run-id>.
 --json (check, build, deploy, merge, rollback, list, history) prints
 machine-readable results on stdout; --brief prints one line on success and
 only the failure object otherwise; prose and progress always go to stderr.
---plan (build, deploy, merge) shows what would happen without doing it.
+--plan (every Release command) shows what would happen without doing it;
+rollback --plan asks the deploy host what it would revert to.
 
 Exit status: 0 success; 1 the pipeline (or rollback) failed or was cancelled;
 2 usage error; 3 config could not be loaded. Check it directly: in a pipeline
