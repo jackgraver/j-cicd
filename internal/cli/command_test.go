@@ -1,14 +1,18 @@
 package cli
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
 
 type testInv struct{}
 
+type noOpts struct{}
+
 func cmd(name string, aliases ...string) *Command[testInv] {
-	return &Command[testInv]{Name: name, Aliases: aliases, Group: "G", Summary: "does " + name}
+	return NewCommand(Command[testInv]{Name: name, Aliases: aliases, Group: "G", Summary: "does " + name}, noOpts{},
+		func(context.Context, testInv, *noOpts) error { return nil })
 }
 
 func TestNewTableIndexesNamesAndAliases(t *testing.T) {
@@ -40,7 +44,8 @@ func TestNewTableRejectsBadTables(t *testing.T) {
 		"duplicate alias":       {cmd("list", "ls"), cmd("lsx", "ls")},
 		"reserved help":         {cmd("x", "help")},
 		"unknown group":         {noGroup},
-		"no summary":            {{Name: "x", Group: "G"}},
+		"no summary":            {NewCommand(Command[testInv]{Name: "x", Group: "G"}, noOpts{}, func(context.Context, testInv, *noOpts) error { return nil })},
+		"not from NewCommand":   {{Name: "x", Group: "G", Summary: "s"}},
 		"max below min":         {badArgs},
 	} {
 		if _, err := NewTable("prog", []string{"G"}, cmds...); err == nil {
@@ -48,5 +53,23 @@ func TestNewTableRejectsBadTables(t *testing.T) {
 		} else if !strings.HasPrefix(err.Error(), "prog") {
 			t.Errorf("%s: error %q doesn't name the program", name, err)
 		}
+	}
+}
+
+func TestNewCommandGivesEachRunFreshDefaults(t *testing.T) {
+	type opts struct{ N int }
+	var seen []int
+	c := NewCommand(Command[testInv]{Name: "x"}, opts{N: 20}, func(_ context.Context, _ testInv, o *opts) error {
+		seen = append(seen, o.N)
+		o.N = 99
+		return nil
+	})
+	for range 2 {
+		if err := c.run(context.Background(), testInv{}, c.newOpts()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seen) != 2 || seen[0] != 20 || seen[1] != 20 {
+		t.Errorf("runs saw %v, want the default 20 both times", seen)
 	}
 }
