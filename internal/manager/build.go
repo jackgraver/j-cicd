@@ -145,6 +145,7 @@ func execute(ctx context.Context, prep *prepared, opts Options, env *runEnv) err
 		Push:        opts.Push,
 		Deploy:      opts.Deploy,
 		Revision:    revision,
+		RequestID:   env.run.ID,
 		DeployDirty: opts.DeployDirty,
 		StepsOnly:   opts.StepsOnly,
 		Runner:      runnerFor(opts, env.out, stepEnv(revision)...),

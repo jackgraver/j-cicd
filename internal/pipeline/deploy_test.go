@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"encoding/base64"
 	"io"
 	"log"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"testing"
 
 	"j-cicd/internal/config"
+	"j-cicd/internal/protocol"
 )
 
 const rev = "abc123456789"
@@ -64,9 +64,17 @@ func TestDeployRunsLastWithPerCommitTags(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	want := "ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- deploy@vps j-cicd-agent 'deploy' 'demo' 'ghcr.io/o/be:" + rev + "' 'ghcr.io/o/fe:" + rev + "'"
+	want := "ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- deploy@vps j-cicd-agent 'request'"
 	if last := runner.calls[len(runner.calls)-1]; last != want {
 		t.Errorf("last command:\n got %q\nwant %q", last, want)
+	}
+	req, payload := runner.agent.Last()
+	if req == nil {
+		t.Fatal("the agent got no request")
+	}
+	if req.Operation != protocol.OpDeploy || req.Project != "demo" || req.Kind != protocol.KindImages || req.Revision != rev ||
+		imageRefs(req) != "ghcr.io/o/be:"+rev+" ghcr.io/o/fe:"+rev || len(payload) != 0 || req.ComposeFile != nil {
+		t.Errorf("request = %+v, payload %v", req, payload)
 	}
 	if n := len(sshCalls(runner.calls)); n != 1 {
 		t.Errorf("ran ssh %d times, want once for the whole deploy", n)
@@ -84,8 +92,20 @@ func TestDeployRestrictedToListedImages(t *testing.T) {
 	if err := runWith(t, runner, cfg, deployAll); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	want := []string{"ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- vps sudo /usr/local/bin/j-cicd-agent 'deploy' 'simple-track' 'ghcr.io/o/fe:" + rev + "'"}
+	want := []string{"ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- vps sudo /usr/local/bin/j-cicd-agent 'request'"}
 	assertCalls(t, sshCalls(runner.calls), want)
+	if req, _ := runner.agent.Last(); req.Project != "simple-track" || imageRefs(req) != "ghcr.io/o/fe:"+rev {
+		t.Errorf("request = %+v", req)
+	}
+}
+
+// imageRefs is a request's image refs, space-separated.
+func imageRefs(req *protocol.Request) string {
+	var refs []string
+	for _, img := range req.Images {
+		refs = append(refs, img.Ref)
+	}
+	return strings.Join(refs, " ")
 }
 
 func TestDeploySkippedWithoutPushOrWithNoDeploy(t *testing.T) {
@@ -167,8 +187,8 @@ func TestDeployDirtyWhenAllowed(t *testing.T) {
 	if err := runWith(t, runner, cfg, runOpts{push: true, deploy: true, revision: dirty, deployDirty: true}); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if got := sshCalls(runner.calls); len(got) != 1 || !strings.Contains(got[0], "ghcr.io/o/be:"+dirty) {
-		t.Errorf("ssh = %q, want a deploy of the dirty tag", got)
+	if req, _ := runner.agent.Last(); req == nil || imageRefs(req) != "ghcr.io/o/be:"+dirty {
+		t.Errorf("request = %+v, want a deploy of the dirty tag", req)
 	}
 }
 
@@ -206,14 +226,32 @@ func TestDeploySendsTheReleaseComposeFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ssh := sshCalls(runner.calls)
-	want := " '--compose-b64' '" + base64.StdEncoding.EncodeToString([]byte(compose)) + "'"
-	if len(ssh) != 1 || !strings.HasSuffix(ssh[0], want) {
-		t.Errorf("ssh = %q, want it to end with%s", ssh, want)
+	req, payload := runner.agent.Last()
+	if req == nil || req.ComposeFile == nil || payload[req.ComposeFile.Path] != compose || req.ComposeFile.Size != int64(len(compose)) {
+		t.Fatalf("request = %+v, payload %v", req, payload)
 	}
 	// The log says what was sent rather than dumping it.
-	if !strings.Contains(logged.String(), "--compose-b64 <compose.vps.yml, ") || strings.Contains(logged.String(), base64.StdEncoding.EncodeToString([]byte(compose))) {
+	if !strings.Contains(logged.String(), "+ compose file (") || strings.Contains(logged.String(), "${BACKEND_IMAGE}") {
 		t.Errorf("log:\n%s", logged.String())
+	}
+}
+
+// A compose file larger than the old 64 KiB command-line limit goes in
+// the bundle like any other.
+func TestDeploySendsALargeComposeFile(t *testing.T) {
+	dir := t.TempDir()
+	compose := "services: {}\n" + strings.Repeat("# padding\n", 20000)
+	if err := os.WriteFile(filepath.Join(dir, "compose.yml"), []byte(compose), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := deployConfig(t, &config.Deploy{Host: "vps", ComposeFile: "compose.yml"})
+	runner := &fakeRunner{}
+	p := New(dir, Options{Push: true, Deploy: true, Revision: rev, Runner: runner, Logger: log.New(io.Discard, "", 0)})
+	if _, err := p.Run(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if req, payload := runner.agent.Last(); payload[req.ComposeFile.Path] != compose {
+		t.Errorf("compose file not sent whole (%d bytes)", len(payload[req.ComposeFile.Path]))
 	}
 }
 

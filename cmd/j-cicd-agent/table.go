@@ -33,7 +33,9 @@ func commands() []*command {
 	return []*command{
 		newCommand(command{Name: "deploy", Group: groupDeploy, Args: "<project> <repo:tag|repo@sha256:...|name@sha256:...>...",
 			MinArgs: 2, MaxArgs: cli.Unlimited, Shared: sharedConfig, Interrupt: true,
-			Summary: "deploy images (or install files), health-check, roll back on failure"}, deployOpts{}, cmdDeploy),
+			Summary: "deploy images (or install stored files), health-check, roll back on failure"}, noOpts{}, cmdDeploy),
+		newCommand(command{Name: "request", Group: groupDeploy, Shared: sharedConfig, Interrupt: true,
+			Summary: "carry out the request bundle on stdin (what j-cicd sends)"}, noOpts{}, cmdRequest),
 		newCommand(command{Name: "rollback", Group: groupDeploy, Args: "<project>", MinArgs: 1, MaxArgs: 1, Shared: sharedConfig, Interrupt: true,
 			Summary: "revert the last deploy (images or files, not the database)"}, noOpts{}, cmdRollback),
 		newCommand(command{Name: "status", Group: groupInspect, Args: "[project]", MaxArgs: 1, Shared: sharedConfig,

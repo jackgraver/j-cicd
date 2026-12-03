@@ -2,10 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"sort"
@@ -14,6 +11,7 @@ import (
 
 	"j-cicd/internal/agent"
 	"j-cicd/internal/cli"
+	"j-cicd/internal/protocol"
 )
 
 // version can be stamped at build time (-ldflags "-X main.version=v1.2");
@@ -32,36 +30,7 @@ func loadConfig(path string) (*agent.Config, error) {
 	return cfg, nil
 }
 
-// maxCompose bounds a compose file sent with a deploy. It arrives inside
-// the ssh command line, which the kernel caps at 128 KiB per argument.
-const maxCompose = 64 << 10
-
-// deployOpts is `deploy`'s flags, and the compose file its Validate
-// decoded.
-type deployOpts struct {
-	ComposeB64     string `flag:"compose-b64" value:"base64" help:"the release's compose file, base64-encoded (sent by j-cicd run)"`
-	ArtifactsStdin bool   `flag:"artifacts-stdin" help:"read the files being deployed from stdin, as a tar (sent by j-cicd run)"`
-	Revision       string `flag:"revision" value:"rev" help:"the revision the files were built from (for the record and check:)"`
-
-	compose []byte
-}
-
-// Validate decodes --compose-b64, bounding its size.
-func (o *deployOpts) Validate(*invocation) error {
-	if o.ComposeB64 == "" {
-		return nil
-	}
-	var err error
-	if o.compose, err = base64.StdEncoding.DecodeString(o.ComposeB64); err != nil {
-		return fmt.Errorf("--compose-b64: %w", err)
-	}
-	if len(o.compose) == 0 || len(o.compose) > maxCompose {
-		return fmt.Errorf("--compose-b64: compose file must be 1 byte to %d KiB, got %d bytes", maxCompose>>10, len(o.compose))
-	}
-	return nil
-}
-
-func cmdDeploy(ctx context.Context, inv *invocation, o *deployOpts) error {
+func cmdDeploy(ctx context.Context, inv *invocation, _ *noOpts) error {
 	cfg, err := loadConfig(inv.configPath())
 	if err != nil {
 		return err
@@ -73,22 +42,32 @@ func cmdDeploy(ctx context.Context, inv *invocation, o *deployOpts) error {
 	}
 	refs := inv.Args[1:]
 	if proj.IsFiles() {
-		if o.compose != nil {
-			return cli.UsageError(errors.New("--compose-b64 goes with images; project " + proj.Name + " installs files"))
-		}
-		var in io.Reader
-		if o.ArtifactsStdin {
-			in = os.Stdin
-		}
-		err = a.DeployFiles(ctx, proj.Name, refs, o.Revision, in)
+		// By hand, files are deployed from the agent's store: j-cicd
+		// sends new ones in a request bundle.
+		err = a.DeployFiles(ctx, proj.Name, refs, "", nil)
 	} else {
-		if o.ArtifactsStdin || o.Revision != "" {
-			return cli.UsageError(errors.New("--artifacts-stdin and --revision go with files; project " + proj.Name + " runs compose services"))
-		}
-		err = a.Deploy(ctx, proj.Name, refs, o.compose)
+		err = a.Deploy(ctx, proj.Name, refs, nil)
 	}
 	if err != nil {
 		return fmt.Errorf("deploy failed: %w", err)
+	}
+	return nil
+}
+
+// cmdRequest carries out the request bundle on stdin: what j-cicd sends
+// for every deploy and rollback.
+func cmdRequest(ctx context.Context, inv *invocation, _ *noOpts) error {
+	b, err := protocol.ReadBundle(os.Stdin)
+	if err != nil {
+		return cli.UsageError(fmt.Errorf("refused the request: %w", err))
+	}
+	cfg, err := loadConfig(inv.configPath())
+	if err != nil {
+		return err
+	}
+	a := agent.New(cfg, agent.Options{})
+	if err := a.Do(ctx, b); err != nil {
+		return fmt.Errorf("%s failed: %w", b.Request().Operation, err)
 	}
 	return nil
 }

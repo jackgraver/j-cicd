@@ -41,8 +41,9 @@ projects:
 		{"deploy missing config", []string{"deploy", "--config", filepath.Join(dir, "nope"), "st", ref}, cli.ExitConfig},
 		// Rejected before docker is ever invoked.
 		{"deploy tag", []string{"deploy", "--config", cfgPath, "st", "ghcr.io/o/be:latest"}, cli.ExitFailure},
-		{"deploy bad compose", []string{"deploy", "--config", cfgPath, "st", ref, "--compose-b64", "not base64!"}, cli.ExitUsage},
-		{"deploy empty compose", []string{"deploy", "--config", cfgPath, "st", ref, "--compose-b64", "="}, cli.ExitUsage},
+		// The compose file and artifacts travel in a request bundle now.
+		{"deploy --compose-b64 is gone", []string{"deploy", "--config", cfgPath, "st", ref, "--compose-b64", "eA=="}, cli.ExitUsage},
+		{"deploy --artifacts-stdin is gone", []string{"deploy", "--config", cfgPath, "st", ref, "--artifacts-stdin"}, cli.ExitUsage},
 		{"rollback without project", []string{"rollback", "--config", cfgPath}, cli.ExitUsage},
 		{"rollback two projects", []string{"rollback", "--config", cfgPath, "st", "st"}, cli.ExitUsage},
 		// Never deployed: refused before docker is ever invoked.

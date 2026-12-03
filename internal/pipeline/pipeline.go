@@ -42,6 +42,10 @@ type Options struct {
 	// "-dirty" revision). Off by default so work in progress can't reach
 	// production by accident.
 	DeployDirty bool
+	// RequestID names this run's deploy or rollback to the agent, so the
+	// run record and the agent's record of the operation can be matched
+	// (the run id). Empty means one is made up.
+	RequestID string
 	// StepsOnly runs just the config's steps: no docker check, images,
 	// artifacts or deploy. It is what `j-cicd check` uses to ask "would the
 	// steps pass?" without publishing or deploying anything.

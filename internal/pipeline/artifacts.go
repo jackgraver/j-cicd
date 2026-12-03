@@ -1,7 +1,6 @@
 package pipeline
 
 import (
-	"archive/tar"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -25,9 +24,6 @@ type ArtifactResult struct {
 	// path is the file on disk, for sending it.
 	path string
 }
-
-// Ref is how a deploy names the artifact to the agent: name@sha256:<hex>.
-func (a ArtifactResult) Ref() string { return a.Name + "@sha256:" + a.SHA256 }
 
 // collectArtifacts checks that the steps produced every artifact and
 // hashes each one. A missing artifact fails the run here, by name, rather
@@ -81,45 +77,4 @@ func (p *Pipeline) deployedArtifacts(cfg *config.Config) []ArtifactResult {
 		}
 	}
 	return out
-}
-
-// artifactStream returns a tar of arts, one entry per artifact named by
-// its artifact name, written as it's read. The agent checks each entry
-// against the sha256 the deploy names it by, so a file that changed
-// after it was hashed is refused there rather than installed.
-func artifactStream(arts []ArtifactResult) io.ReadCloser {
-	pr, pw := io.Pipe()
-	go func() {
-		pw.CloseWithError(writeArtifacts(pw, arts))
-	}()
-	return pr
-}
-
-func writeArtifacts(w io.Writer, arts []ArtifactResult) error {
-	tw := tar.NewWriter(w)
-	for _, a := range arts {
-		if err := writeArtifact(tw, a); err != nil {
-			return fmt.Errorf("sending artifact %s: %w", a.Name, err)
-		}
-	}
-	return tw.Close()
-}
-
-func writeArtifact(tw *tar.Writer, a ArtifactResult) error {
-	f, err := os.Open(a.path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if err := tw.WriteHeader(&tar.Header{
-		Typeflag: tar.TypeReg, Name: a.Name, Size: info.Size(), Mode: 0o644, ModTime: info.ModTime(),
-	}); err != nil {
-		return err
-	}
-	_, err = io.Copy(tw, f)
-	return err
 }
