@@ -75,62 +75,50 @@ type Options struct {
 
 // Pipeline runs one project's pipeline.
 type Pipeline struct {
-	projectDir  string
-	push        bool
-	deploy      bool
-	revision    string
-	deployDirty bool
-	stepsOnly   bool
-	runner      execx.CommandRunner
-	log         *log.Logger
-	progress    io.Writer
-	detail      io.Writer
-	httpClient  *http.Client
-	verifyEvery time.Duration
-	// Results a caller can read once Run returns.
-	images    []ImageResult
-	artifacts []ArtifactResult
-	deployed  bool
-	verified  []VerifyResult
-	stages    *StageTracker
+	projectDir string
+	// opts are the Options New was given, with its defaults filled in.
+	opts Options
+	// res is what the current Run has produced so far; Run returns it.
+	res Result
 	// inspectDocker diagnoses an unreachable Docker daemon. Tests replace
 	// it; the real one probes the local socket.
 	inspectDocker func() dockerDiagnosis
 }
 
+// Result is what a Run produced, as far as it got: a failed run still
+// reports the images it pushed and the stages it began.
+type Result struct {
+	// Images are the images pushed, in images: order.
+	Images []ImageResult
+	// Artifacts are the artifacts: files the steps built, in config order.
+	Artifacts []ArtifactResult
+	// Deployed reports whether the deploy stage completed.
+	Deployed bool
+	// Verified are the post-deploy checks that passed, in order.
+	Verified []VerifyResult
+	// Stages are the stages begun, in order, with their outcomes. With a
+	// shared Options.Stages that is every stage on the tracker, including
+	// ones the caller ran itself.
+	Stages []StageResult
+}
+
 // New returns a Pipeline that runs commands against projectDir.
 func New(projectDir string, opts Options) *Pipeline {
-	p := &Pipeline{
-		projectDir:  projectDir,
-		push:        opts.Push,
-		deploy:      opts.Deploy,
-		revision:    opts.Revision,
-		deployDirty: opts.DeployDirty,
-		stepsOnly:   opts.StepsOnly,
-		runner:      opts.Runner,
-		log:         opts.Logger,
-		progress:    opts.Progress,
-		stages:      opts.Stages,
-		detail:      opts.Detail,
-		httpClient:  opts.HTTPClient,
-		verifyEvery: opts.VerifyInterval,
-
-		inspectDocker: inspectDockerHost,
+	p := &Pipeline{projectDir: projectDir, opts: opts, inspectDocker: inspectDockerHost}
+	if p.opts.Stages == nil {
+		p.opts.Stages = &StageTracker{}
 	}
-	if p.stages == nil {
-		p.stages = &StageTracker{}
+	if p.opts.Runner == nil {
+		p.opts.Runner = execx.ExecRunner{}
 	}
-	if p.runner == nil {
-		p.runner = execx.ExecRunner{}
+	if p.opts.Logger == nil {
+		p.opts.Logger = log.Default()
 	}
-	if p.log == nil {
-		p.log = log.Default()
+	if p.opts.HTTPClient == nil {
+		p.opts.HTTPClient = &http.Client{Timeout: 10 * time.Second}
 	}
-	if p.httpClient == nil {
-		p.httpClient = &http.Client{Timeout: 10 * time.Second}
-	}
-	if p.verifyEvery <= 0 {
-		p.verifyEvery = DefaultVerifyInterval
+	if p.opts.VerifyInterval <= 0 {
+		p.opts.VerifyInterval = DefaultVerifyInterval
 	}
 	return p
 }
@@ -139,16 +127,18 @@ func New(projectDir string, opts Options) *Pipeline {
 // each configured image, then (optionally) has the deploy host roll out
 // what was pushed. It stops at the first failure, and returns ctx.Err()
 // if the run is cancelled.
-func (p *Pipeline) Run(ctx context.Context, cfg *config.Config) error {
+func (p *Pipeline) Run(ctx context.Context, cfg *config.Config) (Result, error) {
+	p.res = Result{}
 	err := p.run(ctx, cfg)
 	p.closeStage(err)
-	return err
+	p.res.Stages = p.opts.Stages.Stages()
+	return p.res, err
 }
 
 func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
-	p.log.Printf("running pipeline for %q", cfg.Name)
+	p.opts.Logger.Printf("running pipeline for %q", cfg.Name)
 
-	deploying := cfg.Deploy != nil && p.push && p.deploy && !p.stepsOnly
+	deploying := cfg.Deploy != nil && p.opts.Push && p.opts.Deploy && !p.opts.StepsOnly
 	var deployRefs []string
 	if deploying {
 		// Checked up front: finding out after a long build and a push
@@ -161,7 +151,7 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 		deployRefs = refs
 	}
 
-	if len(cfg.Images) > 0 && !p.stepsOnly {
+	if len(cfg.Images) > 0 && !p.opts.StepsOnly {
 		// Before the steps, not at the first docker build: a daemon that
 		// isn't reachable should fail the run in a second, with the
 		// reason as the run's error, not after a full build and test.
@@ -179,15 +169,15 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 		}
 		p.stage(KindStep, step.Name)
 		p.say("step %s", step.Name)
-		p.log.Printf("[%s] %s", step.Name, step.Run)
+		p.opts.Logger.Printf("[%s] %s", step.Name, step.Run)
 		timeout := cfg.StepTimeout(step, DefaultTimeout)
 		if err := p.exec(ctx, timeout, dir, "sh", "-c", step.Run); err != nil {
 			return stageErr(KindStep, step.Name, err, "step %q failed: %v", step.Name, err)
 		}
 	}
 
-	if p.stepsOnly {
-		p.log.Printf("steps of %q completed successfully (check only: no images, artifacts or deploy)", cfg.Name)
+	if p.opts.StepsOnly {
+		p.opts.Logger.Printf("steps of %q completed successfully (check only: no images, artifacts or deploy)", cfg.Name)
 		return nil
 	}
 
@@ -199,8 +189,8 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 		if err := p.buildImage(ctx, timeout, img); err != nil {
 			return stageErr(KindBuild, img.Label(), err, "docker build (%s) failed: %v", img.Label(), err)
 		}
-		if !p.push {
-			p.log.Printf("skipping push for %s (--no-push)", img.Label())
+		if !p.opts.Push {
+			p.opts.Logger.Printf("skipping push for %s (--no-push)", img.Label())
 			continue
 		}
 		p.stage(KindPush, img.Label())
@@ -208,7 +198,7 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 		if err := p.pushImage(ctx, timeout, img); err != nil {
 			return stageErr(KindPush, img.Label(), err, "docker push (%s) failed: %v", img.Label(), err)
 		}
-		p.images = append(p.images, ImageResult{
+		p.res.Images = append(p.res.Images, ImageResult{
 			Name:       img.Label(),
 			Repository: img.Repository,
 			Tags:       img.Tags,
@@ -225,10 +215,10 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 
 	switch {
 	case cfg.Deploy == nil:
-	case !p.push:
-		p.log.Printf("skipping deploy (--no-push: a build-only run publishes nothing)")
-	case !p.deploy:
-		p.log.Printf("skipping deploy (--no-deploy)")
+	case !p.opts.Push:
+		p.opts.Logger.Printf("skipping deploy (--no-push: a build-only run publishes nothing)")
+	case !p.opts.Deploy:
+		p.opts.Logger.Printf("skipping deploy (--no-deploy)")
 	default:
 		target := cfg.Deploy.Target()
 		p.stage(KindDeploy, target)
@@ -236,7 +226,7 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 		if err := p.runDeploy(ctx, cfg, deployRefs); err != nil {
 			return stageErr(KindDeploy, target, err, "deploy to %s failed: %v", target, err)
 		}
-		p.deployed = true
+		p.res.Deployed = true
 		if err := p.verify(ctx, cfg); err != nil {
 			// verify opens a stage for each check before it can fail, so the
 			// current stage is the check that failed.
@@ -244,14 +234,14 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 		}
 	}
 
-	p.log.Printf("pipeline for %q completed successfully", cfg.Name)
+	p.opts.Logger.Printf("pipeline for %q completed successfully", cfg.Name)
 	return nil
 }
 
 // say writes one progress line, if anyone is listening.
 func (p *Pipeline) say(format string, args ...any) {
-	if p.progress != nil {
-		fmt.Fprintf(p.progress, "• "+format+"\n", args...)
+	if p.opts.Progress != nil {
+		fmt.Fprintf(p.opts.Progress, "• "+format+"\n", args...)
 	}
 }
 
@@ -264,12 +254,6 @@ type ImageResult struct {
 	Digest string
 }
 
-// Images returns the images the last Run pushed, in images: order.
-func (p *Pipeline) Images() []ImageResult { return p.images }
-
-// Deployed reports whether the last Run's deploy stage completed.
-func (p *Pipeline) Deployed() bool { return p.deployed }
-
 // pushedDigest reads back the registry digest the push of img resolved to
 // (docker records it as a RepoDigest once pushed). It's informational, so
 // a failure logs and yields "" rather than failing a run that pushed fine.
@@ -280,7 +264,7 @@ func (p *Pipeline) pushedDigest(ctx context.Context, img *config.Image) string {
 	out, err := p.output(ctx, time.Minute, "", "docker", "image", "inspect",
 		"--format", "{{range .RepoDigests}}{{println .}}{{end}}", ref(img, img.Tags[0]))
 	if err != nil {
-		p.log.Printf("[%s] warning: couldn't read back the pushed digest: %v", img.Label(), err)
+		p.opts.Logger.Printf("[%s] warning: couldn't read back the pushed digest: %v", img.Label(), err)
 		return ""
 	}
 	for _, line := range strings.Split(string(out), "\n") {
@@ -296,7 +280,7 @@ func (p *Pipeline) pushedDigest(ctx context.Context, img *config.Image) string {
 // "signal: killed".
 func (p *Pipeline) exec(ctx context.Context, timeout time.Duration, dir, name string, args ...string) error {
 	_, err := withDeadline(ctx, timeout, func(ctx context.Context) ([]byte, error) {
-		return nil, p.runner.Run(ctx, dir, name, args...)
+		return nil, p.opts.Runner.Run(ctx, dir, name, args...)
 	})
 	return err
 }
@@ -304,7 +288,7 @@ func (p *Pipeline) exec(ctx context.Context, timeout time.Duration, dir, name st
 // output is exec for a command whose stdout the caller needs.
 func (p *Pipeline) output(ctx context.Context, timeout time.Duration, dir, name string, args ...string) ([]byte, error) {
 	return withDeadline(ctx, timeout, func(ctx context.Context) ([]byte, error) {
-		return p.runner.Output(ctx, dir, name, args...)
+		return p.opts.Runner.Output(ctx, dir, name, args...)
 	})
 }
 

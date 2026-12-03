@@ -96,7 +96,7 @@ func TestRunStepsInOrderThenImages(t *testing.T) {
 		},
 	})
 
-	if err := testPipeline("/proj", runner, true).Run(context.Background(), cfg); err != nil {
+	if _, err := testPipeline("/proj", runner, true).Run(context.Background(), cfg); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -122,7 +122,7 @@ func TestRunStopsAtFirstFailedStep(t *testing.T) {
 		Images: []config.Image{{Repository: "example.com/demo"}},
 	})
 
-	err := testPipeline("/proj", runner, true).Run(context.Background(), cfg)
+	_, err := testPipeline("/proj", runner, true).Run(context.Background(), cfg)
 	if err == nil {
 		t.Fatal("Run succeeded, want failure")
 	}
@@ -140,7 +140,7 @@ func TestRunNoPushBuildsButDoesNotPush(t *testing.T) {
 		Images: []config.Image{{Repository: "example.com/demo", Tags: []string{"latest", "abc123"}}},
 	})
 
-	if err := testPipeline("/proj", runner, false).Run(context.Background(), cfg); err != nil {
+	if _, err := testPipeline("/proj", runner, false).Run(context.Background(), cfg); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	for _, call := range runner.calls {
@@ -164,7 +164,7 @@ func TestRunPushesEveryTagOfEveryImage(t *testing.T) {
 		},
 	})
 
-	if err := testPipeline("/proj", runner, true).Run(context.Background(), cfg); err != nil {
+	if _, err := testPipeline("/proj", runner, true).Run(context.Background(), cfg); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	assertCalls(t, runner.calls, []string{
@@ -184,7 +184,7 @@ func TestRunBuildFailureSkipsPush(t *testing.T) {
 		Images: []config.Image{{Repository: "example.com/demo"}},
 	})
 
-	err := testPipeline("/proj", runner, true).Run(context.Background(), cfg)
+	_, err := testPipeline("/proj", runner, true).Run(context.Background(), cfg)
 	if err == nil || !strings.Contains(err.Error(), "docker build") {
 		t.Fatalf("err = %v, want a docker build failure", err)
 	}
@@ -202,7 +202,7 @@ func TestRunStepDirIsRelativeToProject(t *testing.T) {
 		Steps: []config.Step{{Name: "test", Run: "npm test", Dir: "frontend"}},
 	})
 
-	if err := testPipeline("/proj", runner, true).Run(context.Background(), cfg); err != nil {
+	if _, err := testPipeline("/proj", runner, true).Run(context.Background(), cfg); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if runner.lastDir != "/proj/frontend" {
@@ -217,7 +217,7 @@ func TestRunStepTimeoutIsReported(t *testing.T) {
 		Steps: []config.Step{{Name: "hang", Run: "sleep forever", Timeout: &config.Duration{Duration: 10 * time.Millisecond}}},
 	})
 
-	err := testPipeline("/proj", runner, true).Run(context.Background(), cfg)
+	_, err := testPipeline("/proj", runner, true).Run(context.Background(), cfg)
 	if err == nil {
 		t.Fatal("Run succeeded, want a timeout")
 	}
@@ -236,7 +236,7 @@ func TestRunCancelledContextStopsBeforeNextStep(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := testPipeline("/proj", runner, true).Run(ctx, cfg)
+	_, err := testPipeline("/proj", runner, true).Run(ctx, cfg)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
@@ -261,14 +261,15 @@ func TestRunReadsBackPushedDigests(t *testing.T) {
 	runner := &fakeRunner{}
 	cfg := loaded(t, &config.Config{Name: "p", Images: []config.Image{{Name: "web", Repository: "example.com/web", Tags: []string{"latest", "abc"}}}})
 	p := testPipeline("/proj", runner, true)
-	if err := p.Run(context.Background(), cfg); err != nil {
+	res, err := p.Run(context.Background(), cfg)
+	if err != nil {
 		t.Fatal(err)
 	}
-	imgs := p.Images()
+	imgs := res.Images
 	if len(imgs) != 1 || imgs[0].Digest != "sha256:"+strings.Repeat("ab", 32) || imgs[0].Repository != "example.com/web" {
 		t.Errorf("Images = %+v", imgs)
 	}
-	if p.Deployed() {
+	if res.Deployed {
 		t.Error("Deployed = true without a deploy: section")
 	}
 }
@@ -276,12 +277,12 @@ func TestRunReadsBackPushedDigests(t *testing.T) {
 func TestNoPushNoDigests(t *testing.T) {
 	runner := &fakeRunner{}
 	cfg := loaded(t, &config.Config{Name: "p", Images: []config.Image{{Repository: "example.com/web"}}})
-	p := testPipeline("/proj", runner, false)
-	if err := p.Run(context.Background(), cfg); err != nil {
+	res, err := testPipeline("/proj", runner, false).Run(context.Background(), cfg)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Images()) != 0 || len(runner.inspected) != 0 {
-		t.Errorf("a build without push reported pushed images: %+v", p.Images())
+	if len(res.Images) != 0 || len(runner.inspected) != 0 {
+		t.Errorf("a build without push reported pushed images: %+v", res.Images)
 	}
 }
 
@@ -289,14 +290,15 @@ func TestRunProgressLines(t *testing.T) {
 	var progress strings.Builder
 	cfg := deployConfig(t, &config.Deploy{Host: "vps"})
 	p := New("/proj", Options{Push: true, Deploy: true, Revision: rev, Runner: &fakeRunner{}, Logger: log.New(io.Discard, "", 0), Progress: &progress})
-	if err := p.Run(context.Background(), cfg); err != nil {
+	res, err := p.Run(context.Background(), cfg)
+	if err != nil {
 		t.Fatal(err)
 	}
 	want := "• step test\n• building image backend\n• pushing image backend\n• building image frontend\n• pushing image frontend\n• deploying to vps\n"
 	if progress.String() != want {
 		t.Errorf("progress:\n got %q\nwant %q", progress.String(), want)
 	}
-	if !p.Deployed() {
+	if !res.Deployed {
 		t.Error("Deployed = false after a deploy")
 	}
 }

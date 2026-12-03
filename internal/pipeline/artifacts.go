@@ -29,10 +29,6 @@ type ArtifactResult struct {
 // Ref is how a deploy names the artifact to the agent: name@sha256:<hex>.
 func (a ArtifactResult) Ref() string { return a.Name + "@sha256:" + a.SHA256 }
 
-// Artifacts returns the artifacts the last Run checked, in artifacts:
-// order.
-func (p *Pipeline) Artifacts() []ArtifactResult { return p.artifacts }
-
 // collectArtifacts checks that the steps produced every artifact and
 // hashes each one. A missing artifact fails the run here, by name, rather
 // than as a confusing error halfway through a deploy.
@@ -46,8 +42,8 @@ func (p *Pipeline) collectArtifacts(cfg *config.Config) error {
 			}
 			return fmt.Errorf("artifact %s: %w", a.Name, err)
 		}
-		p.log.Printf("[artifact] %s: %s (%d bytes, sha256:%s)", a.Name, a.Path, size, sum[:12])
-		p.artifacts = append(p.artifacts, ArtifactResult{Name: a.Name, Path: a.Path, SHA256: sum, Size: size, path: path})
+		p.opts.Logger.Printf("[artifact] %s: %s (%d bytes, sha256:%s)", a.Name, a.Path, size, sum[:12])
+		p.res.Artifacts = append(p.res.Artifacts, ArtifactResult{Name: a.Name, Path: a.Path, SHA256: sum, Size: size, path: path})
 	}
 	return nil
 }
@@ -78,7 +74,7 @@ func hashFile(path string) (string, int64, error) {
 func (p *Pipeline) deployedArtifacts(cfg *config.Config) []ArtifactResult {
 	var out []ArtifactResult
 	for _, want := range cfg.DeployArtifacts() {
-		for _, a := range p.artifacts {
+		for _, a := range p.res.Artifacts {
 			if a.Name == want.Name {
 				out = append(out, a)
 			}

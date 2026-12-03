@@ -353,11 +353,34 @@ func failureOf(ctx context.Context, err error, tail []string) *store.RunFailure 
 	return f
 }
 
+// recordResult records what a pipeline produced in run. It and runStages
+// are the one place pipeline results become store records: store keeps
+// its own types (JSON names, seconds rather than durations, a missing
+// exit code as null) and doesn't depend on the pipeline. Stages aren't
+// here: they come from the run's tracker (see record).
+func recordResult(run *store.Run, res pipeline.Result, cfg *config.Config) {
+	for _, img := range res.Images {
+		run.Images = append(run.Images, store.RunImage{Name: img.Name, Repository: img.Repository, Tags: img.Tags, Digest: img.Digest})
+	}
+	for _, v := range res.Verified {
+		run.Verified = append(run.Verified, store.RunVerify{URL: v.URL, Attempts: v.Attempts, Seconds: seconds(v.Duration)})
+	}
+	for _, a := range res.Artifacts {
+		run.Artifacts = append(run.Artifacts, store.RunArtifact{Name: a.Name, Path: filepath.ToSlash(a.Path), SHA256: a.SHA256, Size: a.Size})
+	}
+	if res.Deployed {
+		run.Deployed, run.DeployHost = true, cfg.Deploy.Target()
+	}
+}
+
+// seconds is d as a run records it, to a tenth of a second.
+func seconds(d time.Duration) float64 { return d.Round(100 * time.Millisecond).Seconds() }
+
 // runStages is the stages as the run records them.
 func runStages(stages []pipeline.StageResult) []store.RunStage {
 	var out []store.RunStage
 	for _, s := range stages {
-		rs := store.RunStage{Name: s.Name, Kind: s.Kind, Status: s.Status, Seconds: s.Duration.Round(100 * time.Millisecond).Seconds(), TimedOut: s.TimedOut}
+		rs := store.RunStage{Name: s.Name, Kind: s.Kind, Status: s.Status, Seconds: seconds(s.Duration), TimedOut: s.TimedOut}
 		if s.ExitCode >= 0 {
 			code := s.ExitCode
 			rs.ExitCode = &code
@@ -478,19 +501,8 @@ func execute(ctx context.Context, dir string, cfg *config.Config, revision strin
 		Stages:      env.tracker,
 		Detail:      env.detail,
 	})
-	err := p.Run(ctx, cfg)
-	for _, img := range p.Images() {
-		env.run.Images = append(env.run.Images, store.RunImage{Name: img.Name, Repository: img.Repository, Tags: img.Tags, Digest: img.Digest})
-	}
-	for _, v := range p.Verified() {
-		env.run.Verified = append(env.run.Verified, store.RunVerify{URL: v.URL, Attempts: v.Attempts, Seconds: v.Duration.Round(100 * time.Millisecond).Seconds()})
-	}
-	for _, a := range p.Artifacts() {
-		env.run.Artifacts = append(env.run.Artifacts, store.RunArtifact{Name: a.Name, Path: filepath.ToSlash(a.Path), SHA256: a.SHA256, Size: a.Size})
-	}
-	if p.Deployed() {
-		env.run.Deployed, env.run.DeployHost = true, cfg.Deploy.Target()
-	}
+	res, err := p.Run(ctx, cfg)
+	recordResult(env.run, res, cfg)
 	if err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("cancelled: %w", err)

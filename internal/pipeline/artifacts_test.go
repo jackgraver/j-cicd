@@ -46,20 +46,20 @@ func sha(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func runIn(t *testing.T, dir string, runner *fakeRunner, cfg *config.Config, o runOpts) (*Pipeline, error) {
+func runIn(t *testing.T, dir string, runner *fakeRunner, cfg *config.Config, o runOpts) (Result, error) {
 	t.Helper()
 	p := New(dir, Options{
 		Push: o.push, Deploy: o.deploy, Revision: o.revision, DeployDirty: o.deployDirty,
 		Runner: runner, Logger: log.New(io.Discard, "", 0),
 	})
-	return p, p.Run(t.Context(), cfg)
+	return p.Run(t.Context(), cfg)
 }
 
 func TestArtifactsDeploySendsFilesByHash(t *testing.T) {
 	files := map[string]string{"bin/tool": "tool v2", "bin/tool-agent": "agent v2"}
 	dir, cfg := artifactProject(t, files, &config.Deploy{Host: "vps"})
 	runner := &fakeRunner{}
-	p, err := runIn(t, dir, runner, cfg, deployAll)
+	res, err := runIn(t, dir, runner, cfg, deployAll)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -86,11 +86,11 @@ func TestArtifactsDeploySendsFilesByHash(t *testing.T) {
 	if got["tool"] != "tool v2" || got["tool-agent"] != "agent v2" || len(got) != 2 {
 		t.Errorf("sent %v", got)
 	}
-	if arts := p.Artifacts(); len(arts) != 2 || arts[0].SHA256 != sha("tool v2") || arts[0].Size != 7 {
-		t.Errorf("Artifacts() = %+v", arts)
+	if arts := res.Artifacts; len(arts) != 2 || arts[0].SHA256 != sha("tool v2") || arts[0].Size != 7 {
+		t.Errorf("Artifacts = %+v", arts)
 	}
-	if !p.Deployed() {
-		t.Error("Deployed() = false")
+	if !res.Deployed {
+		t.Error("Deployed = false")
 	}
 }
 
@@ -137,15 +137,15 @@ func TestArtifactsDeployRefusesDirtyTreeBeforeSteps(t *testing.T) {
 func TestArtifactsBuildOnlyChecksButDoesNotDeploy(t *testing.T) {
 	dir, cfg := artifactProject(t, map[string]string{"bin/tool": "a", "bin/tool-agent": "b"}, &config.Deploy{Host: "vps"})
 	runner := &fakeRunner{}
-	p, err := runIn(t, dir, runner, cfg, runOpts{push: false, deploy: true, revision: rev})
+	res, err := runIn(t, dir, runner, cfg, runOpts{push: false, deploy: true, revision: rev})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if len(sshCalls(runner.calls)) != 0 || p.Deployed() {
+	if len(sshCalls(runner.calls)) != 0 || res.Deployed {
 		t.Errorf("--no-push deployed: %v", runner.calls)
 	}
-	if len(p.Artifacts()) != 2 {
-		t.Errorf("artifacts not checked on a build-only run: %+v", p.Artifacts())
+	if len(res.Artifacts) != 2 {
+		t.Errorf("artifacts not checked on a build-only run: %+v", res.Artifacts)
 	}
 }
 

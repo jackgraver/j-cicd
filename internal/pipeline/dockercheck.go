@@ -78,7 +78,7 @@ func (p *Pipeline) checkDocker(ctx context.Context) error {
 // that fails exactly when builds would.
 func (p *Pipeline) dockerReachable(ctx context.Context) error {
 	_, err := withDeadline(ctx, dockerCheckTimeout, func(ctx context.Context) ([]byte, error) {
-		return p.runner.Output(ctx, "", "docker", "version", "--format", "{{.Server.Version}}")
+		return p.opts.Runner.Output(ctx, "", "docker", "version", "--format", "{{.Server.Version}}")
 	})
 	return err
 }
@@ -90,17 +90,17 @@ func (p *Pipeline) startDocker(ctx context.Context) bool {
 	if !startsDockerOnThisOS() {
 		return false
 	}
-	p.log.Printf("Docker daemon isn't running; trying to start it (systemctl start docker)")
+	p.opts.Logger.Printf("Docker daemon isn't running; trying to start it (systemctl start docker)")
 	err := p.exec(ctx, dockerStartTimeout, "", "systemctl", "start", "--no-ask-password", "docker")
 	if err != nil {
-		p.log.Printf("couldn't start Docker without admin rights: %v", err)
+		p.opts.Logger.Printf("couldn't start Docker without admin rights: %v", err)
 		return false
 	}
 	if err := p.dockerReachable(ctx); err != nil {
-		p.log.Printf("started Docker but still can't reach it: %v", err)
+		p.opts.Logger.Printf("started Docker but still can't reach it: %v", err)
 		return false
 	}
-	p.log.Printf("started Docker")
+	p.opts.Logger.Printf("started Docker")
 	return true
 }
 

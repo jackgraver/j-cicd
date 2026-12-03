@@ -28,11 +28,12 @@ func demoCfg(t *testing.T) *config.Config {
 
 func TestStagesRecordedOnSuccess(t *testing.T) {
 	p := testPipeline("/proj", &fakeRunner{}, true)
-	if err := p.Run(context.Background(), demoCfg(t)); err != nil {
+	res, err := p.Run(context.Background(), demoCfg(t))
+	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	var got []string
-	for _, s := range p.Stages() {
+	for _, s := range res.Stages {
 		if s.Status != StageOK || s.ExitCode != -1 || s.TimedOut {
 			t.Errorf("stage %s = %+v, want ok with no exit code", s.Name, s)
 		}
@@ -46,7 +47,7 @@ func TestStageErrorCarriesExitCodeAndStage(t *testing.T) {
 	runner := &fakeRunner{failOn: "make test", err: exit3}
 	p := testPipeline("/proj", runner, true)
 
-	err := p.Run(context.Background(), demoCfg(t))
+	res, err := p.Run(context.Background(), demoCfg(t))
 	var se *StageError
 	if !errors.As(err, &se) {
 		t.Fatalf("error %v is not a StageError", err)
@@ -62,7 +63,7 @@ func TestStageErrorCarriesExitCodeAndStage(t *testing.T) {
 		t.Error("the underlying error should still be reachable with errors.Is")
 	}
 
-	stages := p.Stages()
+	stages := res.Stages
 	last := stages[len(stages)-1]
 	if last.Name != "test" || last.Status != StageFailed || last.ExitCode != 3 {
 		t.Errorf("last stage = %+v, want test failed with exit 3", last)
@@ -79,19 +80,19 @@ func TestStageErrorMarksTimeout(t *testing.T) {
 	})
 	p := testPipeline("/proj", &fakeRunner{block: true}, true)
 
-	err := p.Run(context.Background(), cfg)
+	res, err := p.Run(context.Background(), cfg)
 	var se *StageError
 	if !errors.As(err, &se) || !se.TimedOut || se.ExitCode != -1 {
 		t.Fatalf("error = %#v, want a timed-out StageError with no exit code", err)
 	}
-	if s := p.Stages()[0]; !s.TimedOut || s.Status != StageFailed {
+	if s := res.Stages[0]; !s.TimedOut || s.Status != StageFailed {
 		t.Errorf("stage = %+v, want failed and timed out", s)
 	}
 }
 
 func TestBuildFailureIsAttributedToTheImage(t *testing.T) {
 	runner := &fakeRunner{failOn: "docker build"}
-	err := testPipeline("/proj", runner, true).Run(context.Background(), demoCfg(t))
+	_, err := testPipeline("/proj", runner, true).Run(context.Background(), demoCfg(t))
 	var se *StageError
 	if !errors.As(err, &se) || se.Kind != KindBuild || se.Stage != "example.com/demo" {
 		t.Fatalf("error = %#v, want a build failure of image example.com/demo", err)
@@ -109,8 +110,8 @@ func TestVerifyFailureNamesTheCheckAndStagesAnnounceThemselves(t *testing.T) {
 
 	var announced []string
 	p := verifyPipeline(&fakeRunner{})
-	p.stages.OnBegin = func(kind, name string) { announced = append(announced, kind+":"+name) }
-	err := p.Run(context.Background(), verifyConfig(t, srv.URL, "20ms"))
+	p.opts.Stages.OnBegin = func(kind, name string) { announced = append(announced, kind+":"+name) }
+	res, err := p.Run(context.Background(), verifyConfig(t, srv.URL, "20ms"))
 
 	var se *StageError
 	if !errors.As(err, &se) || se.Kind != KindVerify || se.Stage != srv.URL {
@@ -120,7 +121,7 @@ func TestVerifyFailureNamesTheCheckAndStagesAnnounceThemselves(t *testing.T) {
 		t.Errorf("announced stages = %v, want the last to be verify:%s", announced, srv.URL)
 	}
 	var got []string
-	for _, s := range p.Stages() {
+	for _, s := range res.Stages {
 		got = append(got, s.Kind+":"+s.Name)
 	}
 	if strings.Join(got, " ") != strings.Join(announced, " ") {
@@ -138,8 +139,8 @@ func TestVerifyAttemptsGoToDetail(t *testing.T) {
 
 	var detail strings.Builder
 	p := verifyPipeline(&fakeRunner{})
-	p.detail = &detail
-	if err := p.Run(context.Background(), verifyConfig(t, srv.URL, "60ms")); err == nil {
+	p.opts.Detail = &detail
+	if _, err := p.Run(context.Background(), verifyConfig(t, srv.URL, "60ms")); err == nil {
 		t.Fatal("Run succeeded against a site serving another release")
 	}
 	for _, want := range []string{"[verify] GET " + srv.URL, "[verify] attempt 1:", "stalestalest", "still not serving this release"} {

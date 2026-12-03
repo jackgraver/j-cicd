@@ -22,7 +22,7 @@ func (p *Pipeline) buildImage(ctx context.Context, timeout time.Duration, img *c
 	}
 	args = append(args, buildContext)
 
-	p.log.Printf("[%s] docker %s", img.Label(), strings.Join(args, " "))
+	p.opts.Logger.Printf("[%s] docker %s", img.Label(), strings.Join(args, " "))
 	return p.exec(ctx, timeout, "", "docker", args...)
 }
 
@@ -30,7 +30,7 @@ func (p *Pipeline) buildImage(ctx context.Context, timeout time.Duration, img *c
 func (p *Pipeline) pushImage(ctx context.Context, timeout time.Duration, img *config.Image) error {
 	for _, tag := range img.Tags {
 		r := ref(img, tag)
-		p.log.Printf("[%s] docker push %s", img.Label(), r)
+		p.opts.Logger.Printf("[%s] docker push %s", img.Label(), r)
 		if err := p.exec(ctx, timeout, "", "docker", "push", r); err != nil {
 			return fmt.Errorf("pushing %s: %w", r, err)
 		}

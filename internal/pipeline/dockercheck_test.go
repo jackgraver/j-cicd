@@ -60,7 +60,8 @@ func runWithDocker(t *testing.T, runner *dockerRunner, diag dockerDiagnosis) err
 	t.Helper()
 	p := testPipeline("/proj", runner, false)
 	p.inspectDocker = func() dockerDiagnosis { return diag }
-	return p.Run(context.Background(), imageConfig(t))
+	_, err := p.Run(context.Background(), imageConfig(t))
+	return err
 }
 
 func TestDockerProblemsFailBeforeAnyStep(t *testing.T) {
@@ -120,7 +121,7 @@ func TestDockerNotCheckedWithoutImages(t *testing.T) {
 	p := testPipeline("/proj", runner, false)
 	p.inspectDocker = func() dockerDiagnosis { t.Fatal("inspected Docker for a run with no images"); return dockerDiagnosis{} }
 	cfg := loaded(t, &config.Config{Name: "demo", Steps: []config.Step{{Run: "make test"}}})
-	if err := p.Run(context.Background(), cfg); err != nil {
+	if _, err := p.Run(context.Background(), cfg); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	assertCalls(t, runner.calls, []string{"sh -c make test"})

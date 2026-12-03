@@ -32,7 +32,7 @@ const (
 	StageFailed  = "failed"
 )
 
-// StageResult is how one stage of the last Run went.
+// StageResult is how one stage of a run went.
 type StageResult struct {
 	Name, Kind, Status string
 	Started            time.Time
@@ -140,9 +140,6 @@ func (t *StageTracker) End(err error) {
 	}
 }
 
-// Stages returns the stages the last Run started, in order.
-func (p *Pipeline) Stages() []StageResult { return p.stages.Stages() }
-
-func (p *Pipeline) stage(kind, name string) { p.stages.Begin(kind, name) }
-func (p *Pipeline) currentStage() string    { return p.stages.Current() }
-func (p *Pipeline) closeStage(err error)    { p.stages.End(err) }
+func (p *Pipeline) stage(kind, name string) { p.opts.Stages.Begin(kind, name) }
+func (p *Pipeline) currentStage() string    { return p.opts.Stages.Current() }
+func (p *Pipeline) closeStage(err error)    { p.opts.Stages.End(err) }

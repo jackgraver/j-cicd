@@ -70,7 +70,7 @@ func (p *Pipeline) Plan(cfg *config.Config) Plan {
 	for _, img := range cfg.Images {
 		plan.Images = append(plan.Images, PlanImage{
 			Name: img.Label(), Repository: img.Repository, Tags: img.Tags,
-			Dockerfile: filepath.ToSlash(img.Dockerfile), Push: p.push,
+			Dockerfile: filepath.ToSlash(img.Dockerfile), Push: p.opts.Push,
 		})
 	}
 	for _, a := range cfg.Artifacts {
@@ -79,9 +79,9 @@ func (p *Pipeline) Plan(cfg *config.Config) Plan {
 
 	switch {
 	case cfg.Deploy == nil:
-	case !p.push:
+	case !p.opts.Push:
 		plan.Skipped = append(plan.Skipped, "deploy (--no-push: a build-only run publishes nothing)")
-	case !p.deploy:
+	case !p.opts.Deploy:
 		plan.Skipped = append(plan.Skipped, "deploy (--no-deploy)")
 	default:
 		refs, err := p.deployRefs(cfg)
@@ -91,7 +91,7 @@ func (p *Pipeline) Plan(cfg *config.Config) Plan {
 		}
 		var verify []string
 		for _, v := range cfg.Deploy.Verify {
-			verify = append(verify, expandRevision(v.URL, p.revision))
+			verify = append(verify, expandRevision(v.URL, p.opts.Revision))
 		}
 		var arts []string
 		for _, a := range cfg.DeployArtifacts() {
