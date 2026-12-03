@@ -53,8 +53,8 @@ commits, while what actually runs can't change underneath you.
 The build host refuses to deploy (before building anything) when there's
 no per-commit tag to send, or when the tree has uncommitted changes — a
 `<commit>-dirty` image isn't what that commit contains, and two different
-dirty builds share the tag. `j-cicd run --deploy-dirty` overrides the
-latter. `j-cicd-agent deploy` also accepts a digest directly
+dirty builds share the tag. (In practice a deploy always builds a
+committed release branch; see the guide.) `j-cicd-agent deploy` also accepts a digest directly
 (`repo@sha256:...`), which is handy for a manual rollback.
 
 ## Why it lives here and not in vpsm
@@ -291,7 +291,7 @@ agent that understands artifacts has to be installed by hand once
 (`GOBIN=~/.local/bin go install ./cmd/...`); after that each release
 installs the next. The same goes for the agent on the VPS
 (`.cicd-vps-agent.yaml`): copy it by hand once, and from then on
-`j-cicd run j-cicd-vps-agent` has the running agent replace itself.
+`j-cicd deploy j-cicd-vps-agent` has the running agent replace itself.
 
 ## State
 
@@ -385,10 +385,9 @@ showing each release as its commit tag plus a short digest.
      timeout: 10m                    # optional; defaults to the top-level timeout
    ```
 
-`j-cicd run --no-deploy` builds and pushes but skips the deploy;
-`--no-push` skips it too, since the VPS can only pull what was pushed. Leave
-`tags:` out of deployed images (the default tags include the commit), and
-commit before running — or pass `--deploy-dirty`.
+Leave `tags:` out of deployed images (the default tags include the
+commit), and set `branch:` (a deploy ships a commit of it). How to run and
+plan deploys is in the operating guide (`j-cicd guide`).
 
 ## Not done yet
 

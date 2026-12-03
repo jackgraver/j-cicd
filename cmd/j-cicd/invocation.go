@@ -14,7 +14,7 @@ import (
 
 // Flags several commands share. A command's Shared bits say which it
 // takes; they parse into its invocation rather than its own options, so
-// the code that acts on them (output mode, --json errors, the target a
+// the code that acts on them (output mode, JSON errors, the target a
 // --config names) is written once.
 const (
 	// sharedConfig is --config: the pipeline config, when it isn't
@@ -59,7 +59,7 @@ func (o outputFlags) check() error {
 }
 
 type planFlag struct {
-	Plan bool `flag:"plan" help:"show what would happen (commit, steps, images, deploy host) without running, building, pushing or deploying anything"`
+	Plan bool `flag:"plan" help:"show what would happen without doing it (the commit, steps, images and deploy host; for rollback, what the deploy host would revert to), and exit 1 if it would fail"`
 }
 
 // invocation is what every j-cicd command gets besides its own options:
