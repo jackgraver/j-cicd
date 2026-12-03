@@ -34,6 +34,16 @@ type Agent struct {
 	// isRoot reports whether the agent runs as root (systemd restarts
 	// then need no sudo). Tests replace it.
 	isRoot func() bool
+
+	// lock takes a project's deploy lock; fs reads and writes state
+	// files. Tests replace both to model crashes (see engine_test.go).
+	lock lockFunc
+	fs   fileSystem
+	// point, if set, is called at every crash point (engine.point).
+	point func(name string)
+	// newTarget, if set, makes a project's Target instead of the real
+	// compose or files one.
+	newTarget func(*Project) Target
 }
 
 // New returns an Agent for cfg.
@@ -45,6 +55,8 @@ func New(cfg *Config, opts Options) *Agent {
 		pollInterval: 2 * time.Second,
 		now:          time.Now,
 		isRoot:       func() bool { return os.Geteuid() == 0 },
+		lock:         lockFile,
+		fs:           osFS{},
 	}
 	if a.runner == nil {
 		a.runner = execx.ExecRunner{}
