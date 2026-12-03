@@ -161,7 +161,7 @@ func (p *Plan) Summary() string {
 // run fail are in Plan.Problems rather than an error; the error is for a
 // config that doesn't load at all (a *ConfigError).
 func MakePlan(ctx context.Context, st *store.Store, t Target, opts Options) (*Plan, error) {
-	src, err := resolveBuild(ctx, t, opts.Commit)
+	src, err := resolveBuild(ctx, t, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +203,7 @@ func MakePlan(ctx context.Context, st *store.Store, t Target, opts Options) (*Pl
 	plan.Warnings = append(plan.Warnings, env.warnings...)
 
 	p := pipeline.New(prep.dir, pipeline.Options{
-		Push: opts.Push, Deploy: opts.Deploy, Revision: plan.Revision, DeployDirty: opts.DeployDirty,
+		Push: opts.Push, Deploy: opts.Deploy, Revision: plan.Revision,
 	})
 	plan.Plan = p.Plan(prep.cfg)
 	return plan, nil

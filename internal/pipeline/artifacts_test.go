@@ -49,7 +49,7 @@ func sha(s string) string {
 func runIn(t *testing.T, dir string, runner *fakeRunner, cfg *config.Config, o runOpts) (Result, error) {
 	t.Helper()
 	p := New(dir, Options{
-		Push: o.push, Deploy: o.deploy, Revision: o.revision, DeployDirty: o.deployDirty,
+		Push: o.push, Deploy: o.deploy, Revision: o.revision,
 		Runner: runner, Logger: log.New(io.Discard, "", 0),
 	})
 	return p.Run(t.Context(), cfg)

@@ -46,21 +46,27 @@ func localBuild(t Target) (*buildSource, error) {
 	return src, nil
 }
 
-// resolveBuild is what Run builds for t: the directory, or, with branch: in
-// its config, that branch's commit (pinned to commit, if set), so the
-// revision is the branch's, never "-dirty".
-func resolveBuild(ctx context.Context, t Target, commit string) (*buildSource, error) {
+// ErrNoBranch is a deploy of a project whose config has no branch:.
+var ErrNoBranch = errors.New("deploy needs branch: in the config")
+
+// resolveBuild is what Run builds for t with opts: the directory, or, with
+// branch: in its config, that branch's commit (pinned to opts.Commit, if
+// set), so the revision is the branch's, never "-dirty". A deploy needs
+// branch:, so it never ships the working tree.
+func resolveBuild(ctx context.Context, t Target, opts Options) (*buildSource, error) {
 	src, err := localBuild(t)
 	if err != nil || src.cfgErr != nil {
 		return src, err
 	}
 	switch {
 	case src.cfg.Branch != "":
-		src.rel, src.relErr = resolveRelease(ctx, src.dir, src.cfg.Branch, src.cfg.Remote, commit)
+		src.rel, src.relErr = resolveRelease(ctx, src.dir, src.cfg.Branch, src.cfg.Remote, opts.Commit)
 		if src.relErr == nil {
 			src.revision, src.hasRevision = src.rel.revision, true
 		}
-	case commit != "":
+	case opts.Deploy && src.cfg.Deploy != nil:
+		src.relErr = fmt.Errorf("%w: a deploy ships a commit of the release branch, never the working tree; add branch: (e.g. branch: main) and commit it (build and check still work on the working tree)", ErrNoBranch)
+	case opts.Commit != "":
 		src.relErr = errors.New("--commit needs branch: in the config, so there is a release history to take the commit from")
 	}
 	return src, nil
@@ -142,16 +148,15 @@ func prepareAndExecute(ctx context.Context, src *buildSource, snapDir string, op
 func execute(ctx context.Context, prep *prepared, opts Options, env *runEnv) error {
 	cfg, revision := prep.cfg, prep.revision
 	p := pipeline.New(prep.dir, pipeline.Options{
-		Push:        opts.Push,
-		Deploy:      opts.Deploy,
-		Revision:    revision,
-		DeployDirty: opts.DeployDirty,
-		StepsOnly:   opts.StepsOnly,
-		Runner:      runnerFor(opts, env.out, stepEnv(revision)...),
-		Logger:      env.log,
-		Progress:    env.stages,
-		Stages:      env.tracker,
-		Detail:      env.detail,
+		Push:      opts.Push,
+		Deploy:    opts.Deploy,
+		Revision:  revision,
+		StepsOnly: opts.StepsOnly,
+		Runner:    runnerFor(opts, env.out, stepEnv(revision)...),
+		Logger:    env.log,
+		Progress:  env.stages,
+		Stages:    env.tracker,
+		Detail:    env.detail,
 	})
 	res, err := p.Run(ctx, cfg)
 	recordResult(env.run, res, cfg)

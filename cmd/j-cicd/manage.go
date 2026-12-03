@@ -346,7 +346,11 @@ func cmdUI(_ context.Context, inv *invocation, _ *noOpts) error {
 		// Each run is its own j-cicd process, detached from the
 		// dashboard, so quitting the dashboard leaves builds running.
 		Launch: func(project string, push bool) error {
-			return manager.Launch(st, exe, launchArgs(st, project, push)...)
+			args, err := launchArgs(st, project, push)
+			if err != nil {
+				return err
+			}
+			return manager.Launch(st, exe, args...)
 		},
 		Rollback: func(project string) error {
 			return manager.Launch(st, exe, "rollback", "-q", project)
@@ -356,20 +360,26 @@ func cmdUI(_ context.Context, inv *invocation, _ *noOpts) error {
 
 // launchArgs is the command line of a dashboard run of project: a release
 // (deploy, or build --push for a project with no deploy: section to ship
-// it with) or, without push, a build that publishes nothing.
-func launchArgs(st *store.Store, project string, push bool) []string {
-	verb := "build"
-	if push {
-		verb = "deploy"
-		// The config as on disk decides; one that doesn't load is left to
-		// the deploy to report.
-		if p, err := st.Project(project); err == nil {
-			if cfg, err := config.Load(p.ConfigPath(), ""); err == nil && cfg.Deploy == nil {
-				return []string{"build", "-q", "--push", project}
+// it with) or, without push, a build that publishes nothing. A deploy that
+// would be refused for want of branch: is refused here, where the
+// dashboard can show why, rather than in a background process.
+func launchArgs(st *store.Store, project string, push bool) ([]string, error) {
+	if !push {
+		return []string{"build", "-q", project}, nil
+	}
+	// The config as on disk decides; one that doesn't load is left to the
+	// deploy to report.
+	if p, err := st.Project(project); err == nil {
+		if cfg, err := config.Load(p.ConfigPath(), ""); err == nil {
+			switch {
+			case cfg.Deploy == nil:
+				return []string{"build", "-q", "--push", project}, nil
+			case cfg.Branch == "":
+				return nil, fmt.Errorf("%s: %w (b builds the working tree)", project, manager.ErrNoBranch)
 			}
 		}
 	}
-	return []string{verb, "-q", project}
+	return []string{"deploy", "-q", project}, nil
 }
 
 // isTerminal reports whether f is an interactive terminal.

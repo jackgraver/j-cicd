@@ -31,14 +31,14 @@ func deployConfig(t *testing.T, deploy *config.Deploy) *config.Config {
 }
 
 type runOpts struct {
-	push, deploy, deployDirty bool
-	revision                  string
+	push, deploy bool
+	revision     string
 }
 
 func runWith(t *testing.T, runner *fakeRunner, cfg *config.Config, o runOpts) error {
 	t.Helper()
 	p := New("/proj", Options{
-		Push: o.push, Deploy: o.deploy, Revision: o.revision, DeployDirty: o.deployDirty,
+		Push: o.push, Deploy: o.deploy, Revision: o.revision,
 		Runner: runner, Logger: log.New(io.Discard, "", 0),
 	})
 	_, err := p.Run(context.Background(), cfg)
@@ -153,22 +153,6 @@ func TestUndeployableBuildFailsUpFront(t *testing.T) {
 				t.Errorf("ran %q before refusing", runner.calls)
 			}
 		})
-	}
-}
-
-func TestDeployDirtyWhenAllowed(t *testing.T) {
-	runner := &fakeRunner{}
-	dirty := rev + "-dirty"
-	cfg := writeAndLoad(t, &config.Config{
-		Name:   "demo",
-		Images: []config.Image{{Name: "be", Repository: "ghcr.io/o/be"}},
-		Deploy: &config.Deploy{Host: "vps"},
-	}, dirty)
-	if err := runWith(t, runner, cfg, runOpts{push: true, deploy: true, revision: dirty, deployDirty: true}); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if got := sshCalls(runner.calls); len(got) != 1 || !strings.Contains(got[0], "ghcr.io/o/be:"+dirty) {
-		t.Errorf("ssh = %q, want a deploy of the dirty tag", got)
 	}
 }
 

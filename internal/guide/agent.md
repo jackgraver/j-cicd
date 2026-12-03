@@ -31,11 +31,12 @@ suggests the nearest one.
   projects).
 - Ask the user before a production deploy (`deploy`, or `merge --deploy`)
   unless they already told you to deploy.
-- What `build` and `deploy` build depends on the project's `branch:`. With `branch:` set it
-  builds that branch's latest *commit* in a clean checkout: uncommitted
-  changes are left out (and don't block), so commit what should ship. Without
-  `branch:` it builds the working tree, and a dirty tree is refused for a
-  deploy (`--deploy-dirty` overrides). `--plan` states which applies.
+- `deploy` needs `branch:` in the config: it builds that branch's latest
+  *commit* in a clean checkout, so uncommitted changes are left out (and
+  don't block); commit what should ship. A project without `branch:` can't
+  be deployed (`error_kind: "refused"`); its working tree is still built by
+  `build` and checked by `check`. `build` of a project with `branch:` builds
+  the branch too. `--plan` states which applies.
 - With `branch:` set, a run builds the *remote's* copy of the branch: it
   fetches the branch from `remote:` (default: the remote the local branch
   tracks, normally `origin`) and builds that, so a PR merged on GitHub ships
@@ -58,10 +59,9 @@ and builds the images and artifacts, `deploy` ships, `merge` merges a PR,
 When the user has already said to deploy, do it in one call:
 `j-cicd deploy <name> [-o brief|-o json]` resolves the plan once, prints its key
 lines (commit, images or files, host) to stderr, and runs pinned to that
-commit. That pin needs `branch:` in the config; without it the run builds the
-working tree as it is when it starts, so a commit made in between would ship
-(`--plan` says which applies). Use `deploy --plan` when you need to ask the
-user in between. A plan problem (dirty tree, no per-commit tag) is reported as
+commit, so a commit pushed in between doesn't ship. Use `deploy --plan` when
+you need to ask the user in between. A plan problem (no `branch:`, no
+per-commit tag) is reported as
 `error_kind: "refused"`: fix what it names. A project without a `deploy:`
 section has nothing to deploy (usage error).
 
@@ -74,7 +74,7 @@ verified 43s`, and only a failure object (`failure`, `next`, `exit_code`)
 when it doesn't. `-o json` is the full record.
 
 `--commit` ties the deploy to what you reviewed: it builds exactly that commit
-(it must be in the release branch's history, and needs `branch:`), even if
+(it must be in the release branch's history), even if
 the branch has moved since the plan; an earlier commit redeploys an older
 release. Use `-o json` rather than `-q`: the
 result object says whether it passed, what stage failed, the digests and
@@ -94,8 +94,8 @@ don't add a curl of your own.
    Every release command takes `--plan`: `check --plan` lists the steps
    and the source it would check, and `rollback --plan` asks the deploy
    host's agent (`j-cicd-agent status`, read-only) what is deployed and
-   what a rollback would put back. `deploy --deploy-dirty` overrides
-   the dirty-tree refusal; don't use it unasked.
+   what a rollback would put back. There is no way to deploy
+   uncommitted work: commit it to the release branch.
 4. Only one run per project at a time: starting another while one is going
    fails on the per-project lock. `j-cicd logs <name> -f` follows a live run;
    `cancel` stops it.

@@ -124,36 +124,36 @@ func cmdCheck(ctx context.Context, inv *invocation, o *checkOpts) error {
 
 // deployOpts is `deploy`'s own flags.
 type deployOpts struct {
-	Commit      string `flag:"commit" value:"rev" help:"deploy exactly this commit of the release branch (the revision --plan showed, or an earlier release) instead of its latest; needs branch: in the config"`
-	DeployDirty bool   `flag:"deploy-dirty" help:"allow deploying a build of uncommitted changes"`
+	Commit string `flag:"commit" value:"rev" help:"deploy exactly this commit of the release branch (the revision --plan showed, or an earlier release) instead of its latest"`
 }
 
 // cmdDeploy is `deploy`: resolve the plan once, show its key lines, then run
 // pinned to the planned commit, so what ships is what was just resolved
 // without a second call and a copy-paste of the revision. --plan stops
-// after the plan.
+// after the plan. It needs branch: in the config: a deploy is always a
+// commit of the release branch, never the working tree.
 func cmdDeploy(ctx context.Context, inv *invocation, o *deployOpts) error {
 	st, target, err := inv.resolve(inv.firstArg())
 	if err != nil {
 		return err
 	}
 	if inv.plan.Plan {
-		return cmdPlan(ctx, inv, st, target, deployOptions(o.Commit, o.DeployDirty))
+		return cmdPlan(ctx, inv, st, target, deployOptions(o.Commit))
 	}
-	return planAndDeploy(ctx, inv, st, target, o.Commit, o.DeployDirty)
+	return planAndDeploy(ctx, inv, st, target, o.Commit)
 }
 
 // deployOptions are the manager options of a deploy of commit ("" for the
 // release branch's latest).
-func deployOptions(commit string, dirty bool) manager.Options {
-	return manager.Options{Push: true, Deploy: true, DeployDirty: dirty, Commit: commit}
+func deployOptions(commit string) manager.Options {
+	return manager.Options{Push: true, Deploy: true, Commit: commit}
 }
 
 // planAndDeploy is deploy once its target is resolved: plan (pinned to
 // commit, if set), refuse what the plan says would fail, then run pinned
 // to the planned commit.
-func planAndDeploy(ctx context.Context, inv *invocation, st *store.Store, target manager.Target, commit string, dirty bool) error {
-	opts := deployOptions(commit, dirty)
+func planAndDeploy(ctx context.Context, inv *invocation, st *store.Store, target manager.Target, commit string) error {
+	opts := deployOptions(commit)
 	plan, err := manager.MakePlan(ctx, st, target, opts)
 	if err != nil {
 		if configErr := (*manager.ConfigError)(nil); errors.As(err, &configErr) {
@@ -171,9 +171,7 @@ func planAndDeploy(ctx context.Context, inv *invocation, st *store.Store, target
 	if !inv.output.Quiet {
 		log.Print(plan.Summary())
 	}
-	if plan.Branch != "" {
-		opts.Commit = plan.Revision
-	}
+	opts.Commit = plan.Revision
 	return runPipeline(ctx, inv, st, target, opts, "deploy failed")
 }
 

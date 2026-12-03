@@ -15,9 +15,8 @@ import (
 
 // mergeOpts is `merge`'s own flags, and the PR its Validate parsed.
 type mergeOpts struct {
-	Method      string `flag:"method" value:"merge|squash|rebase" help:"how GitHub merges it"`
-	Deploy      bool   `flag:"deploy" help:"after merging, deploy the merge commit (as j-cicd deploy does); needs branch: and deploy: in the config"`
-	DeployDirty bool   `flag:"deploy-dirty" help:"with --deploy, allow deploying a build of uncommitted changes (only without branch:)"`
+	Method string `flag:"method" value:"merge|squash|rebase" help:"how GitHub merges it"`
+	Deploy bool   `flag:"deploy" help:"after merging, deploy the merge commit (as j-cicd deploy does); needs branch: and deploy: in the config"`
 
 	// dir is the project ("" for the current directory) and number the
 	// pull request, from the positionals.
@@ -38,9 +37,6 @@ func (o *mergeOpts) Validate(inv *invocation) error {
 	o.number = number
 	if !github.ValidMethod(o.Method) {
 		return fmt.Errorf("--method %q: use merge, squash or rebase", o.Method)
-	}
-	if o.DeployDirty && !o.Deploy {
-		return errors.New("--deploy-dirty only applies with --deploy")
 	}
 	return nil
 }
@@ -92,7 +88,7 @@ func cmdMerge(ctx context.Context, inv *invocation, o *mergeOpts) error {
 	if !inv.output.Quiet {
 		log.Printf("deploying merge commit %s", run.PR.MergeCommit)
 	}
-	if err := planAndDeploy(ctx, inv, st, target, run.PR.MergeCommit, o.DeployDirty); err != nil {
+	if err := planAndDeploy(ctx, inv, st, target, run.PR.MergeCommit); err != nil {
 		return fmt.Errorf("PR #%d is merged, but the deploy didn't succeed: %w", o.number, err)
 	}
 	return nil

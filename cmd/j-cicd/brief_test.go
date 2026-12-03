@@ -17,7 +17,7 @@ func TestMergeRejectsBadArgs(t *testing.T) {
 		{"app", "twelve"},      // not a number
 		{"app", "0"},           // not a PR
 		{"app", "12", "--method=fast"},
-		{"app", "12", "--deploy-dirty"}, // without --deploy
+		{"app", "12", "--deploy", "--deploy-dirty"}, // gone
 	} {
 		if _, _, err := dispatch(t, append([]string{"merge"}, args...)...); cli.ExitCode(err) != cli.ExitUsage {
 			t.Errorf("merge %q: err = %v, want usage error", args, err)

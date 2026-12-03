@@ -38,10 +38,6 @@ type Options struct {
 	// detect.GitRevision, "" if unknown). It is what the deploy stage
 	// hands to the VPS.
 	Revision string
-	// DeployDirty allows deploying a build of uncommitted changes (a
-	// "-dirty" revision). Off by default so work in progress can't reach
-	// production by accident.
-	DeployDirty bool
 	// StepsOnly runs just the config's steps: no docker check, images,
 	// artifacts or deploy. It is what `j-cicd check` uses to ask "would the
 	// steps pass?" without publishing or deploying anything.
