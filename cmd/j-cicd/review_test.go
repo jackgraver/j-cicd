@@ -4,12 +4,13 @@ import (
 	"errors"
 	"testing"
 
+	"j-cicd/internal/cli"
 	"j-cicd/internal/store"
 )
 
 func TestHistoryLastConflictsWithLimit(t *testing.T) {
 	err := cmdHistory([]string{"--last", "-n", "5"})
-	if err == nil || exitCodeOf(err) != exitUsage {
+	if err == nil || cli.ExitCode(err) != cli.ExitUsage {
 		t.Errorf("err = %v, want usage error", err)
 	}
 }

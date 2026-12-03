@@ -2,11 +2,11 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"strconv"
 	"strings"
 
+	"j-cicd/internal/cli"
 	"j-cicd/internal/report"
 )
 
@@ -17,23 +17,11 @@ func printJSON(v any) error {
 	return json.NewEncoder(os.Stdout).Encode(v)
 }
 
-// exitCodeOf is the status appStart returns for err.
-func exitCodeOf(err error) int {
-	if err == nil {
-		return exitOK
-	}
-	var exit *exitError
-	if errors.As(err, &exit) {
-		return exit.code
-	}
-	return exitFailure
-}
-
 // jsonFail prints err as a --json error object (if asJSON) and returns it,
 // for failures before a run is recorded.
 func jsonFail(err error, project string, asJSON bool) error {
 	if err != nil && asJSON {
-		_ = printJSON(report.ErrorOf(err, exitCodeOf(err), project))
+		_ = printJSON(report.ErrorOf(err, cli.ExitCode(err), project))
 	}
 	return err
 }

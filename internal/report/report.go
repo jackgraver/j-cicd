@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"j-cicd/internal/cli"
 	"j-cicd/internal/manager"
 	"j-cicd/internal/runlog"
 	"j-cicd/internal/store"
@@ -75,12 +76,6 @@ type Error struct {
 // a directory.
 var ErrNoProject = errors.New("no registered project or directory named")
 
-// Exit statuses that decide an error's kind (see cmd/j-cicd's exit codes).
-const (
-	exitUsage  = 2
-	exitConfig = 3
-)
-
 // ErrorOf classifies err, which makes the command exit with exitCode, for
 // --json. project, if known, is used in the suggested next commands.
 func ErrorOf(err error, exitCode int, project string) Error {
@@ -100,9 +95,9 @@ func ErrorOf(err error, exitCode int, project string) Error {
 	case errors.Is(err, ErrNoProject):
 		e.ErrorKind = errKindNotFound
 		e.Next = []string{"j-cicd list"}
-	case errors.As(err, &configErr) || e.ExitCode == exitConfig:
+	case errors.As(err, &configErr) || e.ExitCode == cli.ExitConfig:
 		e.ErrorKind = errKindConfig
-	case e.ExitCode == exitUsage:
+	case e.ExitCode == cli.ExitUsage:
 		e.ErrorKind = errKindUsage
 	}
 	return e

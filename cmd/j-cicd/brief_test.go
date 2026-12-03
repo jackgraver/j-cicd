@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"j-cicd/internal/cli"
 	"j-cicd/internal/guide"
 	"j-cicd/internal/store"
 )
@@ -18,7 +19,7 @@ func TestMergeRejectsBadArgs(t *testing.T) {
 		{"app", "12", "--method=fast"},
 		{"app", "12", "--deploy-dirty"}, // without --deploy
 	} {
-		if err := cmdMerge(args); err == nil || exitCodeOf(err) != exitUsage {
+		if err := cmdMerge(args); err == nil || cli.ExitCode(err) != cli.ExitUsage {
 			t.Errorf("merge %q: err = %v, want usage error", args, err)
 		}
 	}
@@ -26,7 +27,7 @@ func TestMergeRejectsBadArgs(t *testing.T) {
 
 func TestDeployRejectsConflictingFlags(t *testing.T) {
 	for _, flag := range []string{"--plan", "--commit=abc", "--no-push", "--no-deploy"} {
-		if err := cmdDeploy([]string{flag}); err == nil || exitCodeOf(err) != exitUsage {
+		if err := cmdDeploy([]string{flag}); err == nil || cli.ExitCode(err) != cli.ExitUsage {
 			t.Errorf("deploy %s: err = %v, want usage error", flag, err)
 		}
 	}

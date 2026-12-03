@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"j-cicd/internal/cli"
 )
 
 // captureStdout runs fn and returns what it wrote to stdout.
@@ -58,7 +60,7 @@ func project(t *testing.T, config string) string {
 
 func TestJSONErrorForUnknownProject(t *testing.T) {
 	obj, code := runJSON(t, "run", "no-such-project-xyz", "--json")
-	if code != exitConfig || obj["status"] != "error" || obj["error_kind"] != "not_found" || obj["exit_code"] != float64(exitConfig) {
+	if code != cli.ExitConfig || obj["status"] != "error" || obj["error_kind"] != "not_found" || obj["exit_code"] != float64(cli.ExitConfig) {
 		t.Errorf("code %d, obj %v", code, obj)
 	}
 	if next, _ := obj["next"].([]any); len(next) != 1 || next[0] != "j-cicd list" {
@@ -68,7 +70,7 @@ func TestJSONErrorForUnknownProject(t *testing.T) {
 
 func TestJSONErrorForUsageMistake(t *testing.T) {
 	obj, code := runJSON(t, "run", "--json", "--nope")
-	if code != exitUsage || obj["error_kind"] != "usage" || obj["exit_code"] != float64(exitUsage) {
+	if code != cli.ExitUsage || obj["error_kind"] != "usage" || obj["exit_code"] != float64(cli.ExitUsage) {
 		t.Errorf("code %d, obj %v", code, obj)
 	}
 }
@@ -76,7 +78,7 @@ func TestJSONErrorForUsageMistake(t *testing.T) {
 func TestJSONFailedRunNamesStageExitCodeAndNextSteps(t *testing.T) {
 	dir := project(t, "name: jsonfail\nsteps:\n  - name: test\n    run: echo boom; exit 4\n")
 	obj, code := runJSON(t, "run", dir, "--json", "--quiet")
-	if code != exitFailure || obj["status"] != "failed" || obj["exit_code"] != float64(exitFailure) {
+	if code != cli.ExitFailure || obj["status"] != "failed" || obj["exit_code"] != float64(cli.ExitFailure) {
 		t.Fatalf("code %d, obj %v", code, obj)
 	}
 	f, _ := obj["failure"].(map[string]any)
@@ -99,7 +101,7 @@ func TestJSONFailedRunNamesStageExitCodeAndNextSteps(t *testing.T) {
 func TestJSONSuccessHasNoFailureOrNext(t *testing.T) {
 	dir := project(t, "name: jsonok\nsteps:\n  - name: hi\n    run: echo hi\n")
 	obj, code := runJSON(t, "run", dir, "--json", "--quiet")
-	if code != exitOK || obj["status"] != "success" || obj["exit_code"] != float64(0) {
+	if code != cli.ExitOK || obj["status"] != "success" || obj["exit_code"] != float64(0) {
 		t.Fatalf("code %d, obj %v", code, obj)
 	}
 	for _, k := range []string{"failure", "next"} {
@@ -139,7 +141,7 @@ func TestNextStageHintsWork(t *testing.T) {
 	for stage, config := range cases {
 		t.Run(stage, func(t *testing.T) {
 			obj, code := runJSON(t, "run", project(t, config), "--json", "--quiet")
-			if code != exitFailure {
+			if code != cli.ExitFailure {
 				t.Fatalf("code %d, obj %v", code, obj)
 			}
 			f, _ := obj["failure"].(map[string]any)
@@ -162,7 +164,7 @@ func TestNextStageHintsWork(t *testing.T) {
 			arg := strings.Trim(m[1], "'")
 			var logsCode int
 			out := captureStdout(t, func() { logsCode = appStart([]string{"logs", id, "--stage", arg}) })
-			if logsCode != exitOK || !strings.Contains(out, "== stage "+arg+" ==") {
+			if logsCode != cli.ExitOK || !strings.Contains(out, "== stage "+arg+" ==") {
 				t.Errorf("logs --stage %q: exit %d, output:\n%s", arg, logsCode, out)
 			}
 		})

@@ -5,6 +5,8 @@ import (
 	"flag"
 	"path/filepath"
 	"testing"
+
+	"j-cicd/internal/cli"
 )
 
 func TestParseRunArgs(t *testing.T) {
@@ -145,18 +147,18 @@ func TestAppStartExitCodes(t *testing.T) {
 		args []string
 		want int
 	}{
-		{"no command", nil, exitUsage},
-		{"unknown command", []string{"frobnicate"}, exitUsage},
-		{"version", []string{"version"}, exitOK},
-		{"help", []string{"help"}, exitOK},
-		{"bad flag", []string{"run", "--nope"}, exitUsage},
-		{"subcommand help", []string{"run", "-h"}, exitOK},
+		{"no command", nil, cli.ExitUsage},
+		{"unknown command", []string{"frobnicate"}, cli.ExitUsage},
+		{"version", []string{"version"}, cli.ExitOK},
+		{"help", []string{"help"}, cli.ExitOK},
+		{"bad flag", []string{"run", "--nope"}, cli.ExitUsage},
+		{"subcommand help", []string{"run", "-h"}, cli.ExitOK},
 		// A config j-cicd can't even read is distinct from a pipeline
 		// that ran and failed, so CI callers can tell them apart.
-		{"missing config", []string{"run", filepath.Join(t.TempDir(), "nope")}, exitConfig},
-		{"rollback bad flag", []string{"rollback", "--nope"}, exitUsage},
-		{"rollback two targets", []string{"rollback", "a", "b"}, exitUsage},
-		{"rollback unknown project", []string{"rollback", "no-such-project"}, exitConfig},
+		{"missing config", []string{"run", filepath.Join(t.TempDir(), "nope")}, cli.ExitConfig},
+		{"rollback bad flag", []string{"rollback", "--nope"}, cli.ExitUsage},
+		{"rollback two targets", []string{"rollback", "a", "b"}, cli.ExitUsage},
+		{"rollback unknown project", []string{"rollback", "no-such-project"}, cli.ExitConfig},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

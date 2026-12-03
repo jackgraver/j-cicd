@@ -40,10 +40,10 @@ func parseFlagsOnly(fs *flag.FlagSet, args []string, usage string, minArgs, maxA
 			fs.PrintDefaults()
 			return nil, flag.ErrHelp
 		}
-		return nil, usageError(fmt.Errorf("%w (run \"j-cicd %s -h\" for usage)", err, fs.Name()))
+		return nil, cli.UsageError(fmt.Errorf("%w (run \"j-cicd %s -h\" for usage)", err, fs.Name()))
 	}
 	if len(positional) < minArgs || len(positional) > maxArgs {
-		return nil, usageError(fmt.Errorf("usage: j-cicd %s %s", fs.Name(), usage))
+		return nil, cli.UsageError(fmt.Errorf("usage: j-cicd %s %s", fs.Name(), usage))
 	}
 	return positional, nil
 }
@@ -70,9 +70,9 @@ func cmdAdd(args []string) error {
 	cfg, err := config.Load(cfgPath, "")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) && *configPath == "" {
-			return &exitError{code: exitConfig, err: fmt.Errorf("%w\n(create one with: j-cicd init %s)", err, dir)}
+			return &cli.ExitError{Code: cli.ExitConfig, Err: fmt.Errorf("%w\n(create one with: j-cicd init %s)", err, dir)}
 		}
-		return &exitError{code: exitConfig, err: err}
+		return &cli.ExitError{Code: cli.ExitConfig, Err: err}
 	}
 
 	projectName := *name
@@ -183,7 +183,7 @@ func cmdHistory(args []string) error {
 		set := false
 		fs.Visit(func(f *flag.Flag) { set = set || f.Name == "n" || f.Name == "limit" })
 		if set {
-			return usageError(errors.New("--last can't be combined with -n or --limit"))
+			return cli.UsageError(errors.New("--last can't be combined with -n or --limit"))
 		}
 		*limit = 1
 	}
@@ -265,11 +265,11 @@ func cmdLogs(args []string) error {
 	filter := runlog.Filter{Plain: (*plain || !isTerminal(os.Stdout)) && !*raw, Stage: *stage, Tail: *tail, Context: *ctxLines}
 	if *grep != "" {
 		if filter.Grep, err = regexp.Compile(*grep); err != nil {
-			return usageError(fmt.Errorf("--grep: %w", err))
+			return cli.UsageError(fmt.Errorf("--grep: %w", err))
 		}
 	}
 	if *follow && (filter.Stage != "" || filter.Grep != nil) {
-		return usageError(errors.New("-f can't be combined with --stage or --grep"))
+		return cli.UsageError(errors.New("-f can't be combined with --stage or --grep"))
 	}
 	st, err := openStore()
 	if err != nil {

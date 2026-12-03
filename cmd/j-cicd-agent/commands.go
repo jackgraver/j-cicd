@@ -60,7 +60,7 @@ func parseArgsWith(fs *flag.FlagSet, name, usage string, args []string) ([]strin
 			fs.PrintDefaults()
 			return nil, "", flag.ErrHelp
 		}
-		return nil, "", usageError(fmt.Errorf("%w (run \"j-cicd-agent %s -h\" for usage)", err, name))
+		return nil, "", cli.UsageError(fmt.Errorf("%w (run \"j-cicd-agent %s -h\" for usage)", err, name))
 	}
 	path := *configPath
 	if path == "" {
@@ -75,7 +75,7 @@ func parseArgsWith(fs *flag.FlagSet, name, usage string, args []string) ([]strin
 func loadConfig(path string) (*agent.Config, error) {
 	cfg, err := agent.LoadConfig(path)
 	if err != nil {
-		return nil, &exitError{code: exitConfig, err: fmt.Errorf("load config: %w", err)}
+		return nil, &cli.ExitError{Code: cli.ExitConfig, Err: fmt.Errorf("load config: %w", err)}
 	}
 	return cfg, nil
 }
@@ -94,15 +94,15 @@ func cmdDeploy(args []string) error {
 		return err
 	}
 	if len(positional) < 2 {
-		return usageError(errors.New("deploy needs a project and at least one repo:tag, repo@sha256:... or name@sha256:... reference"))
+		return cli.UsageError(errors.New("deploy needs a project and at least one repo:tag, repo@sha256:... or name@sha256:... reference"))
 	}
 	var compose []byte
 	if *composeB64 != "" {
 		if compose, err = base64.StdEncoding.DecodeString(*composeB64); err != nil {
-			return usageError(fmt.Errorf("--compose-b64: %w", err))
+			return cli.UsageError(fmt.Errorf("--compose-b64: %w", err))
 		}
 		if len(compose) == 0 || len(compose) > maxCompose {
-			return usageError(fmt.Errorf("--compose-b64: compose file must be 1 byte to %d KiB, got %d bytes", maxCompose>>10, len(compose)))
+			return cli.UsageError(fmt.Errorf("--compose-b64: compose file must be 1 byte to %d KiB, got %d bytes", maxCompose>>10, len(compose)))
 		}
 	}
 	cfg, err := loadConfig(configPath)
@@ -120,7 +120,7 @@ func cmdDeploy(args []string) error {
 	}
 	if proj.IsFiles() {
 		if compose != nil {
-			return usageError(errors.New("--compose-b64 goes with images; project " + proj.Name + " installs files"))
+			return cli.UsageError(errors.New("--compose-b64 goes with images; project " + proj.Name + " installs files"))
 		}
 		var in io.Reader
 		if *artifactsStdin {
@@ -129,7 +129,7 @@ func cmdDeploy(args []string) error {
 		err = a.DeployFiles(ctx, proj.Name, positional[1:], *revision, in)
 	} else {
 		if *artifactsStdin || *revision != "" {
-			return usageError(errors.New("--artifacts-stdin and --revision go with files; project " + proj.Name + " runs compose services"))
+			return cli.UsageError(errors.New("--artifacts-stdin and --revision go with files; project " + proj.Name + " runs compose services"))
 		}
 		err = a.Deploy(ctx, proj.Name, positional[1:], compose)
 	}
@@ -145,7 +145,7 @@ func cmdRollback(args []string) error {
 		return err
 	}
 	if len(positional) != 1 {
-		return usageError(errors.New("rollback needs exactly one project"))
+		return cli.UsageError(errors.New("rollback needs exactly one project"))
 	}
 	cfg, err := loadConfig(configPath)
 	if err != nil {
@@ -178,7 +178,7 @@ func cmdStatus(args []string) error {
 		return err
 	}
 	if len(positional) > 1 {
-		return usageError(fmt.Errorf("unexpected argument %q", positional[1]))
+		return cli.UsageError(fmt.Errorf("unexpected argument %q", positional[1]))
 	}
 	cfg, err := loadConfig(configPath)
 	if err != nil {
@@ -189,7 +189,7 @@ func cmdStatus(args []string) error {
 	if len(positional) == 1 {
 		p, err := cfg.Project(positional[0])
 		if err != nil {
-			return usageError(err)
+			return cli.UsageError(err)
 		}
 		projects = []agent.Project{*p}
 	}
