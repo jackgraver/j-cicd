@@ -144,7 +144,7 @@ func (a *Agent) Deploy(ctx context.Context, projectName string, refs []string, c
 	if err != nil {
 		return err
 	}
-	return a.locked(ctx, proj, func(st *State) error {
+	return a.locked(ctx, proj, func(st *v1State) error {
 		target := st.composeCurrent()
 		if compose != nil {
 			if target, err = storeCompose(a.cfg.StateDir, proj.Name, compose); err != nil {
@@ -172,7 +172,7 @@ func (a *Agent) Rollback(ctx context.Context, projectName string) error {
 	if proj.IsFiles() {
 		return a.rollbackFiles(ctx, proj)
 	}
-	return a.locked(ctx, proj, func(st *State) error {
+	return a.locked(ctx, proj, func(st *v1State) error {
 		releases, err := lastDeployed(proj, st)
 		if err != nil {
 			return err
@@ -190,7 +190,7 @@ func (a *Agent) Rollback(ctx context.Context, projectName string) error {
 
 // lastDeployed returns, for each service changed by the most recent
 // successful deploy, its previous release.
-func lastDeployed(proj *Project, st *State) ([]release, error) {
+func lastDeployed(proj *Project, st *v1State) ([]release, error) {
 	var latest time.Time
 	for i := range proj.Services {
 		if ss := st.Services[proj.Services[i].Name]; ss != nil && ss.Current != "" && ss.since().After(latest) {
@@ -222,7 +222,7 @@ func lastDeployed(proj *Project, st *State) ([]release, error) {
 
 // locked runs fn with the project's deploy lock held and its state loaded,
 // so two deploys (or a deploy and a rollback) can't interleave.
-func (a *Agent) locked(ctx context.Context, proj *Project, fn func(*State) error) error {
+func (a *Agent) locked(ctx context.Context, proj *Project, fn func(*v1State) error) error {
 	if err := os.MkdirAll(a.cfg.StateDir, 0o700); err != nil {
 		return fmt.Errorf("creating state dir: %w", err)
 	}
@@ -234,7 +234,7 @@ func (a *Agent) locked(ctx context.Context, proj *Project, fn func(*State) error
 	}
 	defer unlock()
 
-	st, err := LoadState(a.cfg.StateDir, proj.Name)
+	st, err := loadV1State(a.cfg.StateDir, proj.Name)
 	if err != nil {
 		return err
 	}
@@ -243,7 +243,7 @@ func (a *Agent) locked(ctx context.Context, proj *Project, fn func(*State) error
 
 // deploy is Deploy's body, with the lock held and state loaded. compose
 // is the compose file to deploy with, by hash ("" for the configured one).
-func (a *Agent) deploy(ctx context.Context, proj *Project, st *State, releases []release, compose string) error {
+func (a *Agent) deploy(ctx context.Context, proj *Project, st *v1State, releases []release, compose string) error {
 	dctx, cancel := context.WithTimeout(ctx, proj.timeout())
 	defer cancel()
 
@@ -317,7 +317,7 @@ func (a *Agent) deploy(ctx context.Context, proj *Project, st *State, releases [
 			ss.Current, ss.CurrentTag, ss.CurrentSince, ss.LastResult = r.digest, r.tag, now, resultHealthy
 		}
 		if composeChanged {
-			st.Compose = &ComposeState{Current: compose, Previous: current, CurrentSince: now}
+			st.Compose = &v1Compose{Current: compose, Previous: current, CurrentSince: now}
 		}
 		if err := st.save(a.cfg.StateDir, proj.Name); err != nil {
 			return fmt.Errorf("deploy succeeded but recording it failed: %w", err)
@@ -347,7 +347,7 @@ func (a *Agent) deploy(ctx context.Context, proj *Project, st *State, releases [
 }
 
 // recordUntouched records a deploy that stopped before changing anything.
-func (a *Agent) recordUntouched(proj *Project, st *State, rs []release, result string) {
+func (a *Agent) recordUntouched(proj *Project, st *v1State, rs []release, result string) {
 	now := a.now().UTC()
 	for _, r := range rs {
 		ss := st.service(r.svc)
@@ -385,7 +385,7 @@ func (a *Agent) runPreDeploy(ctx context.Context, proj *Project, dir string, nam
 // pull fetches each release as requested, then fills in the digest it
 // resolved to. From here on only the digest is used, so what runs (and
 // what is recorded for rollback) can't change if the tag is moved later.
-func (a *Agent) pull(ctx context.Context, proj *Project, st *State, rs []release) error {
+func (a *Agent) pull(ctx context.Context, proj *Project, st *v1State, rs []release) error {
 	env := imageEnv(proj, st, rs, func(r release) string { return r.ref })
 	if err := a.compose(ctx, proj, env, append([]string{"pull"}, serviceNames(rs)...)...); err != nil {
 		return fmt.Errorf("pulling: %w", err)
@@ -422,7 +422,7 @@ func (a *Agent) repoDigest(ctx context.Context, r release) (string, error) {
 
 // start recreates the given services on their resolved digests and waits
 // for them to pass their health checks.
-func (a *Agent) start(ctx context.Context, proj *Project, st *State, rs []release) error {
+func (a *Agent) start(ctx context.Context, proj *Project, st *v1State, rs []release) error {
 	env := imageEnv(proj, st, rs, func(r release) string { return r.digest })
 	names := serviceNames(rs)
 	// --no-deps: only the services that changed are recreated; stateful
@@ -436,7 +436,7 @@ func (a *Agent) start(ctx context.Context, proj *Project, st *State, rs []releas
 // rollback redeploys the last healthy release of each changed service and
 // records the outcome in st. It deliberately goes exactly one step back
 // and never retries the failed release.
-func (a *Agent) rollback(ctx context.Context, proj *Project, st *State, changed []release) error {
+func (a *Agent) rollback(ctx context.Context, proj *Project, st *v1State, changed []release) error {
 	var back, stranded []release
 	for _, r := range changed {
 		ss := st.service(r.svc)
@@ -475,7 +475,7 @@ func (a *Agent) rollback(ctx context.Context, proj *Project, st *State, changed 
 // Pinning the untouched services too keeps compose from seeing them as
 // changed and from falling back to whatever default tag the compose file
 // names.
-func imageEnv(proj *Project, st *State, rs []release, pick func(release) string) []string {
+func imageEnv(proj *Project, st *v1State, rs []release, pick func(release) string) []string {
 	refs := map[string]string{}
 	for _, svc := range proj.Services {
 		if ss := st.Services[svc.Name]; ss != nil && ss.Current != "" {

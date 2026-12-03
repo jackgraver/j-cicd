@@ -1,0 +1,14 @@
+{
+  "services": {
+    "mini-bot": {
+      "current": "sha256:b1946ac92492d2347c6235b4d2611184c3f1f1a2b4c6d8e0f1a3b5c7d9e1f2a4",
+      "current_tag": "51d2a0e9c3f7",
+      "current_since": "2026-11-19T20:11:02Z",
+      "previous": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "previous_tag": "untracked",
+      "last_attempt": "mini-bot@sha256:b1946ac92492d2347c6235b4d2611184c3f1f1a2b4c6d8e0f1a3b5c7d9e1f2a4",
+      "last_deploy": "2026-11-19T20:11:02Z",
+      "last_result": "healthy"
+    }
+  }
+}

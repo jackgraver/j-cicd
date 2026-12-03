@@ -107,7 +107,7 @@ func (a *Agent) DeployFiles(ctx context.Context, projectName string, refs []stri
 	if err != nil {
 		return err
 	}
-	return a.locked(ctx, proj, func(st *State) error {
+	return a.locked(ctx, proj, func(st *v1State) error {
 		// Under the lock: pruning after another deploy can't then delete
 		// what this one just received.
 		if artifacts != nil {
@@ -124,7 +124,7 @@ func (a *Agent) DeployFiles(ctx context.Context, projectName string, refs []stri
 // project: each file it changed goes back to the one it replaced, through
 // the same checks, restart and automatic rollback as any deploy.
 func (a *Agent) rollbackFiles(ctx context.Context, proj *Project) error {
-	return a.locked(ctx, proj, func(st *State) error {
+	return a.locked(ctx, proj, func(st *v1State) error {
 		rels, err := lastDeployedFiles(proj, st)
 		if err != nil {
 			return err
@@ -136,7 +136,7 @@ func (a *Agent) rollbackFiles(ctx context.Context, proj *Project) error {
 
 // lastDeployedFiles returns, for each file changed by the most recent
 // successful deploy, the release it replaced.
-func lastDeployedFiles(proj *Project, st *State) ([]fileRelease, error) {
+func lastDeployedFiles(proj *Project, st *v1State) ([]fileRelease, error) {
 	var latest time.Time
 	for i := range proj.Files {
 		if ss := st.Services[proj.Files[i].Name]; ss != nil && ss.Current != "" && ss.since().After(latest) {
@@ -168,7 +168,7 @@ func lastDeployedFiles(proj *Project, st *State) ([]fileRelease, error) {
 
 // deployFiles is the body of a files deploy or manual rollback, with the
 // lock held and state loaded.
-func (a *Agent) deployFiles(ctx context.Context, proj *Project, st *State, rels []fileRelease) error {
+func (a *Agent) deployFiles(ctx context.Context, proj *Project, st *v1State, rels []fileRelease) error {
 	dctx, cancel := context.WithTimeout(ctx, proj.timeout())
 	defer cancel()
 
@@ -257,7 +257,7 @@ func (a *Agent) deployFiles(ctx context.Context, proj *Project, st *State, rels 
 // autoRollbackFiles puts back the last healthy release of each changed
 // file, restarts the unit on it and checks it. Exactly one step back,
 // never a retry of the failed release.
-func (a *Agent) autoRollbackFiles(ctx context.Context, proj *Project, st *State, changed []fileRelease) error {
+func (a *Agent) autoRollbackFiles(ctx context.Context, proj *Project, st *v1State, changed []fileRelease) error {
 	var back []fileRelease
 	var stranded []string
 	for _, r := range changed {
@@ -318,7 +318,7 @@ func (a *Agent) preflightFiles(ctx context.Context, proj *Project, rels []fileRe
 // first deploy, or one replaced by hand since) is stored and becomes the
 // release to roll back to, so even the first deploy can be undone and a
 // hand edit is never silently lost.
-func (a *Agent) reconcile(proj *Project, st *State, r fileRelease) error {
+func (a *Agent) reconcile(proj *Project, st *v1State, r fileRelease) error {
 	ss := st.file(r.file)
 	live, err := hashFile(r.file.Path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -361,7 +361,7 @@ var errRestored = errors.New("the files already replaced were put back; nothing 
 
 // installAll installs each release over its file. If one fails, the ones
 // already replaced go back to what the state says was there.
-func (a *Agent) installAll(proj *Project, st *State, rels []fileRelease) error {
+func (a *Agent) installAll(proj *Project, st *v1State, rels []fileRelease) error {
 	for i, r := range rels {
 		a.log.Printf("[%s] installing %s at %s", r.file.Name, r.label(), r.file.Path)
 		err := a.install(proj, r)
@@ -550,7 +550,7 @@ func storeBlob(stateDir, project, hash, name string, r io.Reader) error {
 
 // pruneBlobs deletes stored releases other than each file's current and
 // previous ones: nothing rolls back further than that.
-func (s *State) pruneBlobs(stateDir string, proj *Project) error {
+func (s *v1State) pruneBlobs(stateDir string, proj *Project) error {
 	keep := map[string]bool{}
 	for _, f := range proj.Files {
 		if ss := s.Services[f.Name]; ss != nil {
@@ -596,7 +596,7 @@ func (s *State) pruneBlobs(stateDir string, proj *Project) error {
 
 // recordFilesUntouched records a deploy that stopped before changing
 // anything.
-func (a *Agent) recordFilesUntouched(proj *Project, st *State, rels []fileRelease, result string) {
+func (a *Agent) recordFilesUntouched(proj *Project, st *v1State, rels []fileRelease, result string) {
 	now := a.now().UTC()
 	for _, r := range rels {
 		ss := st.file(r.file)
@@ -608,10 +608,10 @@ func (a *Agent) recordFilesUntouched(proj *Project, st *State, rels []fileReleas
 }
 
 // file returns the state for a file, creating it if needed.
-func (s *State) file(f *File) *ServiceState {
+func (s *v1State) file(f *File) *v1Service {
 	ss := s.Services[f.Name]
 	if ss == nil {
-		ss = &ServiceState{}
+		ss = &v1Service{}
 		s.Services[f.Name] = ss
 	}
 	return ss

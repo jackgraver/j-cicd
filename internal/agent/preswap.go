@@ -47,7 +47,7 @@ func (h *PreSwap) validate(p *Project) error {
 // service is among those about to change, as a one-off container of the
 // new release. Its output streams into the deploy's like any other
 // command's.
-func (a *Agent) preSwap(ctx context.Context, proj *Project, st *State, changed []release) error {
+func (a *Agent) preSwap(ctx context.Context, proj *Project, st *v1State, changed []release) error {
 	h := proj.PreSwap
 	if h == nil {
 		return nil

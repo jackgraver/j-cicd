@@ -137,13 +137,14 @@ func cmdStatus(_ context.Context, inv *invocation, _ *noOpts) error {
 	}
 
 	w := tabwriter.NewWriter(inv.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "PROJECT\tSERVICE/FILE\tCURRENT\tPREVIOUS\tLAST DEPLOY\tLAST RESULT")
+	fmt.Fprintln(w, "PROJECT\tCOMPONENT\tCURRENT\tPREVIOUS\tSINCE")
+	var notes []string
 	for _, p := range projects {
 		st, err := agent.LoadState(cfg.StateDir, p.Name)
 		if err != nil {
 			return err
 		}
-		names := make([]string, 0, len(p.Services)+len(p.Files))
+		names := make([]string, 0, len(p.Services)+len(p.Files)+1)
 		for _, s := range p.Services {
 			names = append(names, s.Name)
 		}
@@ -151,49 +152,50 @@ func cmdStatus(_ context.Context, inv *invocation, _ *noOpts) error {
 			names = append(names, f.Name)
 		}
 		sort.Strings(names)
+		if st.Components[agent.ComposeComponent] != nil {
+			names = append(names, agent.ComposeComponent)
+		}
 		for _, name := range names {
-			ss := st.Services[name]
-			if ss == nil {
-				fmt.Fprintf(w, "%s\t%s\t-\t-\t-\tnever deployed\n", p.Name, name)
+			c := st.Components[name]
+			if c == nil || c.Current == nil {
+				fmt.Fprintf(w, "%s\t%s\t-\t-\tnever deployed\n", p.Name, name)
 				continue
 			}
-			last := "-"
-			if !ss.LastDeploy.IsZero() {
-				last = ss.LastDeploy.Format("2006-01-02 15:04:05Z")
+			since := "-"
+			if !c.Current.Since.IsZero() {
+				since = c.Current.Since.Format("2006-01-02 15:04:05Z")
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, name, release(ss.CurrentTag, ss.Current), release(ss.PreviousTag, ss.Previous), last, orDash(ss.LastResult))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", p.Name, name, release(c.Current), release(c.Previous), since)
 		}
-		if c := st.Compose; c != nil {
-			fmt.Fprintf(w, "%s\t(compose file)\t%s\t%s\t%s\t\n", p.Name, composeLabel(c.Current), composeLabel(c.Previous), c.CurrentSince.Format("2006-01-02 15:04:05Z"))
+		if l := st.Last; l != nil {
+			line := fmt.Sprintf("%s: last %s %s", p.Name, l.Operation, l.Outcome)
+			if !l.Finished.IsZero() {
+				line += " at " + l.Finished.Format("2006-01-02 15:04:05Z")
+			}
+			if l.Error != "" {
+				line += ": " + l.Error
+			}
+			notes = append(notes, line)
 		}
 	}
-	return w.Flush()
-}
-
-// composeLabel names a release's compose file by a short content hash.
-func composeLabel(hash string) string {
-	if hash == "" {
-		return "configured"
+	if err := w.Flush(); err != nil {
+		return err
 	}
-	return "sha256:" + hash[:min(12, len(hash))]
+	for _, n := range notes {
+		fmt.Fprintln(inv.Stdout, n)
+	}
+	return nil
 }
 
 // release shows a recorded release as its tag (the commit, normally)
 // plus the short digest that actually runs.
-func release(tag, digest string) string {
-	switch {
-	case digest == "":
+func release(r *agent.Release) string {
+	if r == nil {
 		return "-"
-	case tag == "":
-		return agent.ShortDigest(digest)
-	default:
-		return tag + " (" + agent.ShortDigest(digest) + ")"
 	}
-}
-
-func orDash(s string) string {
-	if s == "" {
-		return "-"
+	s := r.Label()
+	if r.Origin == agent.OriginAdopted {
+		s += " [adopted]"
 	}
 	return s
 }

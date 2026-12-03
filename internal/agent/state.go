@@ -9,10 +9,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"time"
 )
 
-// Deploy outcomes recorded in ServiceState.LastResult.
+// Deploy outcomes recorded in v1Service.LastResult (the v1 state format the
+// deploy code still writes until it moves onto the engine).
 const (
 	resultHealthy         = "healthy"
 	resultRolledBack      = "failed, rolled back"
@@ -26,32 +26,9 @@ const (
 	resultInstallFailed   = "install failed, nothing changed"
 )
 
-// State is what the agent remembers about one project between deploys:
-// what is running, and what to roll back to. It answers both without
-// interrogating docker, and survives restarts.
-type State struct {
-	Services map[string]*ServiceState `json:"services"`
-	// Compose tracks the compose file releases were deployed with, when
-	// the build host sends one (deploy.compose_file in .cicd.yaml). Nil
-	// means every deploy so far used the file in the agent's config.
-	Compose *ComposeState `json:"compose,omitempty"`
-}
-
-// ComposeState is the compose file that goes with Current, and the one
-// before it, by the sha256 of their contents ("" meaning the file named
-// in the agent config). The files themselves are kept in
-// <state_dir>/<project>.compose/<sha256>.yml.
-type ComposeState struct {
-	Current  string `json:"current,omitempty"`
-	Previous string `json:"previous,omitempty"`
-	// CurrentSince is when Current was deployed; equal to the services'
-	// CurrentSince when the same deploy changed both.
-	CurrentSince time.Time `json:"current_since,omitzero"`
-}
-
 // composeCurrent is the hash of the compose file in use ("" for the
 // configured one).
-func (s *State) composeCurrent() string {
+func (s *v1State) composeCurrent() string {
 	if s.Compose == nil {
 		return ""
 	}
@@ -96,7 +73,7 @@ func storeCompose(stateDir, project string, data []byte) (string, error) {
 
 // pruneCompose deletes stored compose files other than the current and
 // previous ones: nothing can roll back further than that.
-func (s *State) pruneCompose(stateDir, project string) error {
+func (s *v1State) pruneCompose(stateDir, project string) error {
 	entries, err := os.ReadDir(composeDir(stateDir, project))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -119,49 +96,10 @@ func (s *State) pruneCompose(stateDir, project string) error {
 	return nil
 }
 
-// ServiceState tracks one compose service, or one file of a files
-// project (keyed by file name; Current and Previous are then
-// sha256:<hex> and the tags are the revisions they were built from).
-type ServiceState struct {
-	Repository string `json:"repository,omitempty"`
-	// Current is the last release that passed its health check, as
-	// repo@sha256:...: what should be running, and the rollback target
-	// for the next deploy.
-	Current string `json:"current,omitempty"`
-	// CurrentTag is the tag Current was deployed as (normally the
-	// commit it was built from), for humans; the digest is what's used.
-	CurrentTag string `json:"current_tag,omitempty"`
-	// CurrentSince is when Current was deployed. The services sharing
-	// the latest one are what the most recent deploy changed, and so
-	// what `rollback` reverts.
-	CurrentSince time.Time `json:"current_since,omitzero"`
-	// Previous is the release Current replaced.
-	Previous    string `json:"previous,omitempty"`
-	PreviousTag string `json:"previous_tag,omitempty"`
-	// LastAttempt is the most recent release tried, healthy or not.
-	LastAttempt string    `json:"last_attempt,omitempty"`
-	LastDeploy  time.Time `json:"last_deploy,omitzero"`
-	LastResult  string    `json:"last_result,omitempty"`
-}
-
-// since is when Current was deployed. State written before CurrentSince
-// existed falls back to the last deploy attempt, which is the same thing
-// unless a later deploy of this service failed.
-func (ss *ServiceState) since() time.Time {
-	if !ss.CurrentSince.IsZero() {
-		return ss.CurrentSince
-	}
-	return ss.LastDeploy
-}
-
-func statePath(stateDir, project string) string {
-	return filepath.Join(stateDir, project+".json")
-}
-
-// LoadState reads a project's state. A project that has never been
+// loadV1State reads a project's state. A project that has never been
 // deployed has empty state, not an error.
-func LoadState(stateDir, project string) (*State, error) {
-	st := &State{Services: map[string]*ServiceState{}}
+func loadV1State(stateDir, project string) (*v1State, error) {
+	st := &v1State{Services: map[string]*v1Service{}}
 	data, err := os.ReadFile(statePath(stateDir, project))
 	if errors.Is(err, fs.ErrNotExist) {
 		return st, nil
@@ -173,16 +111,16 @@ func LoadState(stateDir, project string) (*State, error) {
 		return nil, fmt.Errorf("corrupt state file %s: %w", statePath(stateDir, project), err)
 	}
 	if st.Services == nil {
-		st.Services = map[string]*ServiceState{}
+		st.Services = map[string]*v1Service{}
 	}
 	return st, nil
 }
 
 // service returns the state for a service, creating it if needed.
-func (s *State) service(svc *Service) *ServiceState {
+func (s *v1State) service(svc *Service) *v1Service {
 	ss := s.Services[svc.Name]
 	if ss == nil {
-		ss = &ServiceState{}
+		ss = &v1Service{}
 		s.Services[svc.Name] = ss
 	}
 	ss.Repository = svc.Repository
@@ -191,7 +129,7 @@ func (s *State) service(svc *Service) *ServiceState {
 
 // save writes the state atomically (temp file + rename), so a crash
 // mid-write can't leave the rollback target unreadable.
-func (s *State) save(stateDir, project string) error {
+func (s *v1State) save(stateDir, project string) error {
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err

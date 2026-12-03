@@ -149,9 +149,9 @@ func (fx *filesFixture) live() string {
 	return string(data)
 }
 
-func (fx *filesFixture) state() *ServiceState {
+func (fx *filesFixture) state() *v1Service {
 	fx.t.Helper()
-	st, err := LoadState(fx.cfg.StateDir, "bot")
+	st, err := loadV1State(fx.cfg.StateDir, "bot")
 	if err != nil {
 		fx.t.Fatal(err)
 	}

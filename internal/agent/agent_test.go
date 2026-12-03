@@ -116,9 +116,9 @@ func testAgent(cfg *Config, docker *fakeDocker) *Agent {
 	return a
 }
 
-func state(t *testing.T, cfg *Config) *State {
+func state(t *testing.T, cfg *Config) *v1State {
 	t.Helper()
-	st, err := LoadState(cfg.StateDir, "st")
+	st, err := loadV1State(cfg.StateDir, "st")
 	if err != nil {
 		t.Fatalf("LoadState: %v", err)
 	}
