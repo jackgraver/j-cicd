@@ -1,6 +1,6 @@
 # ADR 0001: Agent deploy state machine, protocol and transport
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-03; open questions decided at the end)
 - **Date:** 2026-12-03
 - **Ticket:** j-cicd-2. Implemented by j-cicd-3 (engine, journal, recovery)
   and j-cicd-4 (protocol, bundle, transport, handshake).
@@ -243,8 +243,11 @@ special handling:
   revert to `from` once. A `deploy` is allowed: a forward fix is usually
   the way out when `from` can't come back (an image pruned from the
   registry, a migrated schema). It starts from committed state, and its
-  `from` is the last committed release. Both report the open
-  `rollback_failed` in their Result.
+  `from` is the last committed release. Its journal replaces the
+  `rollback_failed` one (I5 allows only one), and the replaced journal is
+  kept in `last` and reported in the Result's `recovered` with outcome
+  `superseded`, so the failure isn't lost. A `rollback` that retries
+  reports the open `rollback_failed` the same way.
 
 `status` doesn't take the lock. It reads the journal and probes the lock
 with `LOCK_NB`. If the lock is held, the operation is **in progress**
