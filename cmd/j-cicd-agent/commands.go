@@ -105,6 +105,58 @@ func cmdRollback(ctx context.Context, inv *invocation, _ *noOpts) error {
 	return nil
 }
 
+// recoverOpts is `recover`'s flags.
+type recoverOpts struct {
+	All bool `flag:"all" help:"recover every project in the config (for the boot-time unit)"`
+}
+
+// Validate requires exactly one of a project and --all.
+func (o *recoverOpts) Validate(inv *invocation) error {
+	if o.All == (len(inv.Args) == 1) {
+		return errors.New("give a project or --all")
+	}
+	return nil
+}
+
+// cmdRecover resolves an interrupted deploy (or every project's, with
+// --all) as ADR 0001 defines, without starting a new one. It fails only
+// when something still needs an operator: a rollback that failed, or a
+// project it couldn't get to.
+func cmdRecover(ctx context.Context, inv *invocation, o *recoverOpts) error {
+	cfg, err := loadConfig(inv.configPath())
+	if err != nil {
+		return err
+	}
+	names := inv.Args
+	if o.All {
+		names = nil
+		for _, p := range cfg.Projects {
+			names = append(names, p.Name)
+		}
+	} else if _, err := cfg.Project(names[0]); err != nil {
+		return cli.UsageError(err)
+	}
+	a := agent.New(cfg, agent.Options{})
+	var failed []string
+	for _, name := range names {
+		res := a.Do(ctx, agent.Request{Operation: agent.OpRecover, Project: name})
+		switch rec := res.Recovered; {
+		case rec != nil:
+			fmt.Fprintf(inv.Stdout, "%s: the %s %s interrupted at %s ended %s\n", name, rec.Operation, rec.RequestID, rec.Phase, rec.Outcome)
+		case res.Outcome == agent.OutcomeNothingToDo:
+			fmt.Fprintf(inv.Stdout, "%s: nothing to recover\n", name)
+		}
+		if res.Outcome == agent.OutcomeRollbackFailed || res.Outcome == agent.OutcomeRefused || (res.Outcome == agent.OutcomeAborted && res.Recovered == nil) {
+			fmt.Fprintf(inv.Stderr, "%s: %s\n", name, res.Error)
+			failed = append(failed, name)
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("recover: %v need attention", failed)
+	}
+	return nil
+}
+
 func cmdVersion(_ context.Context, inv *invocation, _ *noOpts) error {
 	_, err := fmt.Fprintln(inv.Stdout, "j-cicd-agent", cli.Version(version))
 	return err

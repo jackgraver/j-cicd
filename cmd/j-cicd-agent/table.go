@@ -36,6 +36,8 @@ func commands() []*command {
 			Summary: "deploy images (or install files), health-check, roll back on failure"}, deployOpts{}, cmdDeploy),
 		newCommand(command{Name: "rollback", Group: groupDeploy, Args: "<project>", MinArgs: 1, MaxArgs: 1, Shared: sharedConfig, Interrupt: true,
 			Summary: "revert the last deploy (images or files, not the database)"}, noOpts{}, cmdRollback),
+		newCommand(command{Name: "recover", Group: groupDeploy, Args: "[project]", MaxArgs: 1, Shared: sharedConfig, Interrupt: true,
+			Summary: "resolve deploys interrupted by a crash or reboot (--all: every project)"}, recoverOpts{}, cmdRecover),
 		newCommand(command{Name: "status", Group: groupInspect, Args: "[project]", MaxArgs: 1, Shared: sharedConfig,
 			Summary: "show what is deployed and what it rolls back to"}, noOpts{}, cmdStatus),
 		newCommand(command{Name: "version", Group: groupInspect,
