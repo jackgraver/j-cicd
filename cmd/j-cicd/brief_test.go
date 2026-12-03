@@ -25,8 +25,11 @@ func TestMergeRejectsBadArgs(t *testing.T) {
 	}
 }
 
-func TestDeployRejectsConflictingFlags(t *testing.T) {
-	for _, flag := range []string{"--plan", "--commit=abc", "--no-push", "--no-deploy"} {
+func TestRunIsGone(t *testing.T) {
+	if _, _, err := dispatch(t, "run"); cli.ExitCode(err) != cli.ExitUsage {
+		t.Errorf("run: err = %v, want an unknown command", err)
+	}
+	for _, flag := range []string{"--no-push", "--no-deploy"} {
 		if _, _, err := dispatch(t, "deploy", flag); cli.ExitCode(err) != cli.ExitUsage {
 			t.Errorf("deploy %s: err = %v, want usage error", flag, err)
 		}

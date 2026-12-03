@@ -228,7 +228,7 @@ func TestCommitWithLocalBranchAndRefNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(plan.Describe(), "pin:     j-cicd run app --commit "+plan.Revision) {
+	if !strings.Contains(plan.Describe(), "pin:     j-cicd deploy app --commit "+plan.Revision) {
 		t.Errorf("plan = %q", plan.Describe())
 	}
 }

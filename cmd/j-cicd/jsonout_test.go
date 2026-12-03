@@ -59,7 +59,7 @@ func project(t *testing.T, config string) string {
 }
 
 func TestJSONErrorForUnknownProject(t *testing.T) {
-	obj, code := runJSON(t, "run", "no-such-project-xyz", "--json")
+	obj, code := runJSON(t, "build", "no-such-project-xyz", "--json")
 	if code != cli.ExitConfig || obj["status"] != "error" || obj["error_kind"] != "not_found" || obj["exit_code"] != float64(cli.ExitConfig) {
 		t.Errorf("code %d, obj %v", code, obj)
 	}
@@ -69,7 +69,7 @@ func TestJSONErrorForUnknownProject(t *testing.T) {
 }
 
 func TestJSONErrorForUsageMistake(t *testing.T) {
-	obj, code := runJSON(t, "run", "--json", "--nope")
+	obj, code := runJSON(t, "build", "--json", "--nope")
 	if code != cli.ExitUsage || obj["error_kind"] != "usage" || obj["exit_code"] != float64(cli.ExitUsage) {
 		t.Errorf("code %d, obj %v", code, obj)
 	}
@@ -77,7 +77,7 @@ func TestJSONErrorForUsageMistake(t *testing.T) {
 
 func TestJSONFailedRunNamesStageExitCodeAndNextSteps(t *testing.T) {
 	dir := project(t, "name: jsonfail\nsteps:\n  - name: test\n    run: echo boom; exit 4\n")
-	obj, code := runJSON(t, "run", dir, "--json", "--quiet")
+	obj, code := runJSON(t, "build", dir, "--json", "--quiet")
 	if code != cli.ExitFailure || obj["status"] != "failed" || obj["exit_code"] != float64(cli.ExitFailure) {
 		t.Fatalf("code %d, obj %v", code, obj)
 	}
@@ -100,7 +100,7 @@ func TestJSONFailedRunNamesStageExitCodeAndNextSteps(t *testing.T) {
 
 func TestJSONSuccessHasNoFailureOrNext(t *testing.T) {
 	dir := project(t, "name: jsonok\nsteps:\n  - name: hi\n    run: echo hi\n")
-	obj, code := runJSON(t, "run", dir, "--json", "--quiet")
+	obj, code := runJSON(t, "build", dir, "--json", "--quiet")
 	if code != cli.ExitOK || obj["status"] != "success" || obj["exit_code"] != float64(0) {
 		t.Fatalf("code %d, obj %v", code, obj)
 	}
@@ -130,17 +130,15 @@ func TestHasBoolFlag(t *testing.T) {
 
 // Every command in `next` has to work: a hint that points at a stage that
 // isn't in the log is worse than none. Covers stages that print no progress
-// line of their own (artifacts, deploy-check) as well as an ordinary step.
+// line of their own (artifacts) as well as an ordinary step.
 func TestNextStageHintsWork(t *testing.T) {
 	cases := map[string]string{
 		"artifacts": "name: art\nsteps:\n  - name: hi\n    run: echo hi\nartifacts:\n  - name: bin\n    path: dist/bin\n",
-		// Not a git repo, so the deploy is refused before anything runs.
-		"preflight": "name: dep\nsteps:\n  - name: hi\n    run: echo hi\nimages:\n  - repository: example.com/x\ndeploy:\n  host: nowhere\n",
 		"test":      "name: stp\nsteps:\n  - name: hi\n    run: echo hi\n  - name: test\n    run: exit 1\n",
 	}
 	for stage, config := range cases {
 		t.Run(stage, func(t *testing.T) {
-			obj, code := runJSON(t, "run", project(t, config), "--json", "--quiet")
+			obj, code := runJSON(t, "build", project(t, config), "--json", "--quiet")
 			if code != cli.ExitFailure {
 				t.Fatalf("code %d, obj %v", code, obj)
 			}

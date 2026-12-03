@@ -71,7 +71,7 @@ func TestHelpGoesToStdoutAndExitsZero(t *testing.T) {
 
 func TestUsageErrorsExitTwoWithNothingOnStdout(t *testing.T) {
 	for _, args := range [][]string{
-		{"run", "--nope"}, {"run", "a", "b"}, {"logs"}, {"remove"}, {"list", "extra"},
+		{"build", "--nope"}, {"build", "a", "b"}, {"run"}, {"logs"}, {"remove"}, {"list", "extra"},
 		{"list", "--json", "--nope"}, {"history", "--last", "-n", "2"}, {"version", "x"},
 		{"rnu"}, {},
 	} {
@@ -90,7 +90,7 @@ func TestUsageErrorsExitTwoWithNothingOnStdout(t *testing.T) {
 }
 
 func TestUnknownCommandSuggests(t *testing.T) {
-	for typed, want := range map[string]string{"rnu": "run", "hist": "history", "lgos": "logs", "rmeove": "remove"} {
+	for typed, want := range map[string]string{"biuld": "build", "delpoy": "deploy", "hist": "history", "lgos": "logs", "rmeove": "remove"} {
 		_, _, err := dispatch(t, typed)
 		if err == nil || !strings.Contains(err.Error(), `did you mean "`+want+`"?`) {
 			t.Errorf("%s: err = %v, want a suggestion of %s", typed, err, want)
@@ -104,11 +104,11 @@ func TestUnknownCommandSuggests(t *testing.T) {
 // didn't validate.
 func TestUsageErrorsAreJSONWithJSON(t *testing.T) {
 	for _, args := range [][]string{
-		{"run", "--nope", "--json"},
-		{"run", "--brief", "--nope"},
+		{"build", "--nope", "--json"},
+		{"build", "--brief", "--nope"},
 		{"check", "a", "b", "--json"},
-		{"deploy", "--plan", "--json"},
-		{"deploy", "--no-push", "--brief"},
+		{"deploy", "--no-push", "--json"},
+		{"deploy", "--push", "--brief"},
 		{"merge", "app", "twelve", "--json"},
 		{"merge", "--json"},
 		{"rollback", "--json", "--config"},

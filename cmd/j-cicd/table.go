@@ -37,12 +37,12 @@ type noOpts struct{}
 func commands() []*command {
 	pipeline := sharedConfig | sharedOutput
 	return []*command{
-		newCommand(command{Name: "run", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline | sharedPlan, Interrupt: true,
-			Summary: "run a pipeline (steps, docker build+push, then deploy)"}, runOpts{}, cmdRun),
-		newCommand(command{Name: "deploy", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline | sharedPlan, Interrupt: true,
-			Summary: "plan, then run pinned to the planned commit (one call)"}, deployOpts{}, cmdDeploy),
 		newCommand(command{Name: "check", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline, Interrupt: true,
-			Summary: "run only the steps (no images, push or deploy); --ref checks a commit"}, checkOpts{}, cmdCheck),
+			Summary: "run only the steps, on the directory as on disk or a commit (--ref)"}, checkOpts{}, cmdCheck),
+		newCommand(command{Name: "build", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline | sharedPlan, Interrupt: true,
+			Summary: "run the steps and build the images and artifacts; --push publishes the images"}, buildOpts{}, cmdBuild),
+		newCommand(command{Name: "deploy", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline | sharedPlan, Interrupt: true,
+			Summary: "build the release branch's latest commit, push, deploy and verify it"}, deployOpts{}, cmdDeploy),
 		newCommand(command{Name: "merge", Group: groupRelease, Args: "[name|dir] <pr-number>", MinArgs: 1, MaxArgs: 2, Shared: pipeline | sharedPlan, Interrupt: true,
 			Summary: "test a PR merged into its base with the steps; merge it on GitHub if they pass"}, mergeOpts{Method: github.MethodMerge}, cmdMerge),
 		newCommand(command{Name: "rollback", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline, Interrupt: true,
@@ -77,18 +77,19 @@ const helpIntro = `j-cicd - build, test and ship your projects from one place
 
 With no command, at a terminal, j-cicd opens the dashboard (ui).`
 
-const helpOutro = `Output: at a terminal, run streams everything. Anywhere else (a pipe, a
+const helpOutro = `Output: at a terminal, check, build, deploy, merge and rollback stream
+everything. Anywhere else (a pipe, a
 script, an agent) it prints one line per stage and, if something fails, the
 last lines of the failing command; -v streams everything, --quiet prints only
 the final status. The full output is always recorded: j-cicd logs <run-id>.
---json (run, rollback, check, merge, deploy, list, history) prints machine-readable
-results on stdout; --brief prints one line on success and only the failure
-object otherwise; prose and progress always go to stderr. run --plan shows what would
-happen without doing it.
+--json (check, build, deploy, merge, rollback, list, history) prints
+machine-readable results on stdout; --brief prints one line on success and
+only the failure object otherwise; prose and progress always go to stderr.
+--plan (build, deploy, merge) shows what would happen without doing it.
 
 Exit status: 0 success; 1 the pipeline (or rollback) failed or was cancelled;
 2 usage error; 3 config could not be loaded. Check it directly: in a pipeline
-like "j-cicd run x | tail", $? is tail's, not j-cicd's (use set -o pipefail).
+like "j-cicd deploy x | tail", $? is tail's, not j-cicd's (use set -o pipefail).
 
 Every run is recorded under the state dir ($` + store.HomeEnv + `, else
 $XDG_STATE_HOME/j-cicd, else ~/.local/state/j-cicd).`

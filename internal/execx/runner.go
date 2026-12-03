@@ -13,7 +13,7 @@ import (
 
 // CommandRunner executes one external command. The pipeline and the agent
 // reach the outside world only through this interface, which is what keeps step
-// ordering, stop-at-first-failure and --no-push handling testable without
+// ordering, stop-at-first-failure and push handling testable without
 // a real shell or a live docker daemon.
 type CommandRunner interface {
 	// Run executes the command with its output streamed through.

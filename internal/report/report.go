@@ -90,7 +90,7 @@ func ErrorOf(err error, exitCode int, project string) Error {
 	case errors.Is(err, manager.ErrRefused):
 		e.ErrorKind = errKindRefused
 		if project != "" {
-			e.Next = []string{"j-cicd run " + project + " --plan"}
+			e.Next = []string{"j-cicd deploy " + project + " --plan"}
 		}
 	case errors.Is(err, ErrNoProject):
 		e.ErrorKind = errKindNotFound
@@ -170,7 +170,7 @@ func NextSteps(r store.Run) []string {
 		next = append(next, "j-cicd rollback "+r.Project)
 	}
 	if r.Failure != nil && r.Failure.Kind == store.FailureConfig {
-		next = append(next, "j-cicd run "+r.Project+" --plan")
+		next = append(next, "j-cicd build "+r.Project+" --plan")
 	}
 	return next
 }

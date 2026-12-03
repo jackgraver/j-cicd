@@ -22,14 +22,6 @@ import (
 // otherwise cli.Version falls back to the git revision Go recorded.
 var version string
 
-// runOpts is `run`'s own flags.
-type runOpts struct {
-	NoPush      bool   `flag:"no-push" help:"build the image (if configured) but skip pushing it (implies --no-deploy)"`
-	NoDeploy    bool   `flag:"no-deploy" help:"push images but skip the deploy: stage"`
-	DeployDirty bool   `flag:"deploy-dirty" help:"allow deploying a build of uncommitted changes"`
-	Commit      string `flag:"commit" value:"rev" help:"build exactly this commit of the release branch (the revision --plan shows) instead of its latest; needs branch: in the config"`
-}
-
 // targetArgs is where a command's project comes from: a registered name
 // or a directory, and the config to load for it.
 type targetArgs struct {
@@ -78,24 +70,31 @@ func (inv *invocation) firstArg() string {
 	return inv.Args[0]
 }
 
-func cmdRun(ctx context.Context, inv *invocation, o *runOpts) error {
+// buildOpts is `build`'s own flags.
+type buildOpts struct {
+	Push bool `flag:"push" help:"push the built images to their registry (nothing is deployed; that is what deploy is for)"`
+}
+
+// cmdBuild is `build`: the steps, then the images and artifacts, without
+// deploying anything. A project with branch: builds that branch's latest
+// commit, like a deploy would; without it, the directory as on disk.
+func cmdBuild(ctx context.Context, inv *invocation, o *buildOpts) error {
 	st, target, err := inv.resolve(inv.firstArg())
 	if err != nil {
 		return err
 	}
-	return runParsed(ctx, inv, st, target, *o)
+	return runPipeline(ctx, inv, st, target, manager.Options{Push: o.Push}, "build failed")
 }
 
-// runParsed is `run` once its target is resolved, and the pipeline half
-// of `deploy`.
-func runParsed(ctx context.Context, inv *invocation, st *store.Store, target manager.Target, o runOpts) error {
-	opts := manager.Options{Push: !o.NoPush, Deploy: !o.NoDeploy, DeployDirty: o.DeployDirty, Commit: o.Commit}
+// runPipeline runs (or with --plan, plans) one pipeline run of target and
+// reports it.
+func runPipeline(ctx context.Context, inv *invocation, st *store.Store, target manager.Target, opts manager.Options, failed string) error {
 	if inv.plan.Plan {
 		return cmdPlan(ctx, inv, st, target, opts)
 	}
 	opts.Echo, opts.Progress = inv.outputMode()
 	run, err := manager.Run(ctx, st, target, opts)
-	return reportRun(inv, run, err, "pipeline failed", target.Name)
+	return reportRun(inv, run, err, failed, target.Name)
 }
 
 // checkOpts is `check`'s own flags.
@@ -116,64 +115,62 @@ func cmdCheck(ctx context.Context, inv *invocation, o *checkOpts) error {
 	return reportRun(inv, run, err, "check failed", target.Name)
 }
 
-// deployOpts is `deploy`'s flags: run's, so that the ones deploy decides
-// for itself are refused with a word on what to use instead, rather than
-// as unknown flags.
-type deployOpts runOpts
-
-// Validate refuses what deploy decides itself.
-func (o *deployOpts) Validate(inv *invocation) error {
-	switch {
-	case inv.plan.Plan:
-		return errors.New("deploy always plans first; use `run --plan` to only look")
-	case o.Commit != "":
-		return errors.New("deploy pins the commit itself; use `run --commit` to choose one")
-	case o.NoPush || o.NoDeploy:
-		return errors.New("deploy pushes and deploys; use `run` with --no-push or --no-deploy")
-	}
-	return nil
+// deployOpts is `deploy`'s own flags.
+type deployOpts struct {
+	Commit      string `flag:"commit" value:"rev" help:"deploy exactly this commit of the release branch (the revision --plan showed, or an earlier release) instead of its latest; needs branch: in the config"`
+	DeployDirty bool   `flag:"deploy-dirty" help:"allow deploying a build of uncommitted changes"`
 }
 
 // cmdDeploy is `deploy`: resolve the plan once, show its key lines, then run
 // pinned to the planned commit, so what ships is what was just resolved
-// without a second call and a copy-paste of the revision. Use `run --plan`
-// to stop and ask first.
+// without a second call and a copy-paste of the revision. --plan stops
+// after the plan.
 func cmdDeploy(ctx context.Context, inv *invocation, o *deployOpts) error {
 	st, target, err := inv.resolve(inv.firstArg())
 	if err != nil {
 		return err
 	}
-	return planAndDeploy(ctx, inv, st, target, runOpts(*o))
+	if inv.plan.Plan {
+		return cmdPlan(ctx, inv, st, target, deployOptions(o.Commit, o.DeployDirty))
+	}
+	return planAndDeploy(ctx, inv, st, target, o.Commit, o.DeployDirty)
+}
+
+// deployOptions are the manager options of a deploy of commit ("" for the
+// release branch's latest).
+func deployOptions(commit string, dirty bool) manager.Options {
+	return manager.Options{Push: true, Deploy: true, DeployDirty: dirty, Commit: commit}
 }
 
 // planAndDeploy is deploy once its target is resolved: plan (pinned to
-// o.Commit, if set), refuse what the plan says would fail, then run
-// pinned to the planned commit.
-func planAndDeploy(ctx context.Context, inv *invocation, st *store.Store, target manager.Target, o runOpts) error {
-	plan, err := manager.MakePlan(ctx, st, target, manager.Options{Push: true, Deploy: true, DeployDirty: o.DeployDirty, Commit: o.Commit})
+// commit, if set), refuse what the plan says would fail, then run pinned
+// to the planned commit.
+func planAndDeploy(ctx context.Context, inv *invocation, st *store.Store, target manager.Target, commit string, dirty bool) error {
+	opts := deployOptions(commit, dirty)
+	plan, err := manager.MakePlan(ctx, st, target, opts)
 	if err != nil {
 		if configErr := (*manager.ConfigError)(nil); errors.As(err, &configErr) {
 			err = &cli.ExitError{Code: cli.ExitConfig, Err: err}
 		}
 		return inv.fail(err, target.Name)
 	}
-	if plan.Deploy == nil {
-		return inv.fail(cli.UsageError(fmt.Errorf("%s has no deploy: section, so there is nothing to deploy (use `run` to build and push)", target.Name)), target.Name)
+	if plan.Deploy == nil && len(plan.Problems) == 0 {
+		return inv.fail(cli.UsageError(fmt.Errorf("%s has no deploy: section, so there is nothing to deploy (build --push publishes its images)", target.Name)), target.Name)
 	}
 	if len(plan.Problems) > 0 {
 		log.Print(plan.Describe())
-		return inv.fail(fmt.Errorf("%w: this deploy would fail: %s (--deploy-dirty overrides a dirty tree)", manager.ErrRefused, strings.Join(plan.Problems, "; ")), target.Name)
+		return inv.fail(fmt.Errorf("%w: this deploy would fail: %s", manager.ErrRefused, strings.Join(plan.Problems, "; ")), target.Name)
 	}
 	if !inv.output.Quiet {
 		log.Print(plan.Summary())
 	}
 	if plan.Branch != "" {
-		o.Commit = plan.Revision
+		opts.Commit = plan.Revision
 	}
-	return runParsed(ctx, inv, st, target, o)
+	return runPipeline(ctx, inv, st, target, opts, "deploy failed")
 }
 
-// cmdPlan is `run --plan`: report what the run would do, touching nothing.
+// cmdPlan is --plan: report what the run would do, touching nothing.
 func cmdPlan(ctx context.Context, inv *invocation, st *store.Store, target manager.Target, opts manager.Options) error {
 	plan, err := manager.MakePlan(ctx, st, target, opts)
 	if err != nil {
@@ -298,11 +295,12 @@ func logRun(run store.Run) {
 	}
 }
 
-// resolveRunTarget decides what `j-cicd run <x>` means. A bare word that
+// resolveRunTarget decides what `j-cicd build <x>` (or any command taking
+// [name|dir]) means. A bare word that
 // names a registered project runs that project; anything that looks like a
 // path (or names no project) is a project directory, as before. A
 // directory that is itself registered is recorded under its registered
-// name, so `cd proj && j-cicd run` and `j-cicd run proj` share a history.
+// name, so `cd proj && j-cicd build` and `j-cicd build proj` share a history.
 func resolveRunTarget(st *store.Store, parsed targetArgs) (manager.Target, error) {
 	arg := parsed.projectDir
 	explicitConfig := parsed.configPath != filepath.Join(parsed.projectDir, config.DefaultFile)

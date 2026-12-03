@@ -34,7 +34,7 @@ func (p Project) ConfigPath() string {
 }
 
 // nameRe keeps names usable as a bare CLI argument: no path separators (so
-// `j-cicd run <x>` can tell a name from a directory) and no leading dot.
+// `j-cicd build <x>` can tell a name from a directory) and no leading dot.
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
 
 // ValidName reports whether name can be used as a project name.
@@ -79,7 +79,7 @@ func (s *Store) Project(name string) (Project, error) {
 }
 
 // ProjectByDir returns the project registered for dir with the default
-// config, if there is one. It lets `j-cicd run <dir>` record history under
+// config, if there is one. It lets `j-cicd build <dir>` record history under
 // the project's registered name.
 func (s *Store) ProjectByDir(dir string) (Project, bool, error) {
 	abs, err := filepath.Abs(dir)

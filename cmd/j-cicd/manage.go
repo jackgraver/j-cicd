@@ -62,7 +62,7 @@ func cmdAdd(_ context.Context, inv *invocation, o *addOpts) error {
 		return err
 	}
 	log.Printf("registered %q (%s)", p.Name, p.Dir)
-	log.Printf("run it from anywhere with: j-cicd run %s", p.Name)
+	log.Printf("build it from anywhere with: j-cicd build %s", p.Name)
 	return nil
 }
 
@@ -321,19 +321,33 @@ func cmdUI(_ context.Context, inv *invocation, _ *noOpts) error {
 	return tui.Run(tui.Options{
 		Store:   st,
 		Version: version,
-		// Each run is its own `j-cicd run` process, detached from the
+		// Each run is its own j-cicd process, detached from the
 		// dashboard, so quitting the dashboard leaves builds running.
 		Launch: func(project string, push bool) error {
-			args := []string{"run", "--quiet"}
-			if !push {
-				args = append(args, "--no-push")
-			}
-			return manager.Launch(st, exe, append(args, project)...)
+			return manager.Launch(st, exe, launchArgs(st, project, push)...)
 		},
 		Rollback: func(project string) error {
 			return manager.Launch(st, exe, "rollback", "--quiet", project)
 		},
 	})
+}
+
+// launchArgs is the command line of a dashboard run of project: a release
+// (deploy, or build --push for a project with no deploy: section to ship
+// it with) or, without push, a build that publishes nothing.
+func launchArgs(st *store.Store, project string, push bool) []string {
+	verb := "build"
+	if push {
+		verb = "deploy"
+		// The config as on disk decides; one that doesn't load is left to
+		// the deploy to report.
+		if p, err := st.Project(project); err == nil {
+			if cfg, err := config.Load(p.ConfigPath(), ""); err == nil && cfg.Deploy == nil {
+				return []string{"build", "--quiet", "--push", project}
+			}
+		}
+	}
+	return []string{verb, "--quiet", project}
 }
 
 // isTerminal reports whether f is an interactive terminal.

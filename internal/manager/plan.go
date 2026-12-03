@@ -36,7 +36,7 @@ type Plan struct {
 	Ahead    int    `json:"ahead,omitempty"`
 	Behind   int    `json:"behind,omitempty"`
 	// Remote is the git remote the branch was fetched from: remote:, or
-	// the one the local branch tracks ("" for the local branch). Revision is the commit `run --commit` pins to.
+	// the one the local branch tracks ("" for the local branch). Revision is the commit `deploy --commit` pins to.
 	Remote   string   `json:"remote,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
 	pipeline.Plan
@@ -66,7 +66,7 @@ func (p *Plan) Describe() string {
 		fmt.Fprintf(&b, "  sync:    in sync with %s (as of the last fetch)\n", p.Upstream)
 	}
 	if p.Branch != "" && p.Revision != "" {
-		fmt.Fprintf(&b, "  pin:     j-cicd run %s --commit %s builds exactly this commit, even if the branch moves\n", p.Project, p.Revision)
+		fmt.Fprintf(&b, "  pin:     j-cicd deploy %s --commit %s ships exactly this commit, even if the branch moves\n", p.Project, p.Revision)
 	}
 	for i, s := range p.Steps {
 		fmt.Fprintf(&b, "  step %d:  %s: %s\n", i+1, s.Name, s.Run)

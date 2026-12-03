@@ -12,9 +12,9 @@ import (
 // subcommands and flags every agent needs to know about. If one is added to
 // the CLI without being listed here and in the guide, the guide has drifted.
 var guideMustMention = []string{
-	"run", "rollback", "add", "remove", "list", "history", "logs", "cancel",
+	"build", "rollback", "add", "remove", "list", "history", "logs", "cancel",
 	"init", "ui", "version", "guide",
-	"--plan", "--json", "--no-push", "--no-deploy", "--deploy-dirty", "-v", "--quiet", "--tail",
+	"--plan", "--json", "--push", "--deploy-dirty", "-v", "--quiet", "--tail",
 	"--stage", "--grep", "--raw", "--commit", "--brief", "--short", "--ref", "--last", "--limit", "--checks", "deploy", "check", "merge", "--method", "--deploy",
 }
 

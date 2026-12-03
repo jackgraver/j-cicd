@@ -92,15 +92,14 @@ func cmdMerge(ctx context.Context, inv *invocation, o *mergeOpts) error {
 	if !inv.output.Quiet {
 		log.Printf("deploying merge commit %s", run.PR.MergeCommit)
 	}
-	deploy := runOpts{DeployDirty: o.DeployDirty, Commit: run.PR.MergeCommit}
-	if err := planAndDeploy(ctx, inv, st, target, deploy); err != nil {
+	if err := planAndDeploy(ctx, inv, st, target, run.PR.MergeCommit, o.DeployDirty); err != nil {
 		return fmt.Errorf("PR #%d is merged, but the deploy didn't succeed: %w", o.number, err)
 	}
 	return nil
 }
 
 // mergePlan is `merge --plan`: what the merge would do, touching nothing.
-// Exit 1 when it would be refused, like `run --plan`.
+// Exit 1 when it would be refused, like `deploy --plan`.
 func mergePlan(ctx context.Context, inv *invocation, target manager.Target, o *mergeOpts) error {
 	plan, err := manager.PlanMerge(ctx, target, o.number, o.Method, o.Deploy, manager.Options{})
 	if err != nil {

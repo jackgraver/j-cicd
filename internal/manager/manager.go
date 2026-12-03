@@ -37,7 +37,7 @@ type Options struct {
 	// Deploy runs the config's deploy: stage after pushing; DeployDirty
 	// allows that for a build of uncommitted changes.
 	Deploy, DeployDirty bool
-	// Commit pins a release-branch run to one commit (as `run --plan`
+	// Commit pins a release-branch run to one commit (as `deploy --plan`
 	// reports) instead of the branch's tip, so a run can't build something
 	// other than what was reviewed. It needs branch: in the config.
 	Commit string
