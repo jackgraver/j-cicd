@@ -354,9 +354,6 @@ func (e *engine) close(st *State, res *Result, plan Plan, outcome Outcome, err e
 	}
 	if outcome == OutcomeCommitted {
 		lc := &ChangeRecord{RequestID: res.RequestID, Operation: res.Operation, Finished: now}
-		if res.Operation == OpRecover && st.Journal != nil {
-			lc.RequestID, lc.Operation = st.Journal.RequestID, st.Journal.Operation
-		}
 		for _, c := range plan.Changes {
 			ch := Change{Component: c.Component, To: c.To.bare()}
 			if c.From != nil {
