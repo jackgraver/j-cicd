@@ -64,7 +64,7 @@ func TestArtifactsDeploySendsFilesByHash(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	want := "ssh -o BatchMode=yes -- vps j-cicd-agent deploy 'tool' 'tool@sha256:" + sha("tool v2") +
+	want := "ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- vps j-cicd-agent 'deploy' 'tool' 'tool@sha256:" + sha("tool v2") +
 		"' 'tool-agent@sha256:" + sha("agent v2") + "' '--artifacts-stdin' '--revision' '" + rev + "'"
 	if last := runner.calls[len(runner.calls)-1]; last != want {
 		t.Errorf("deploy command:\n got %q\nwant %q", last, want)
@@ -101,7 +101,7 @@ func TestArtifactsDeployLocalRunsAgentThroughSh(t *testing.T) {
 	if _, err := runIn(t, dir, runner, cfg, deployAll); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	want := "sh -c J_CICD_AGENT_CONFIG=$HOME/a.yaml j-cicd-agent deploy 'tool' 'tool@sha256:" + sha("a") + "' '--artifacts-stdin' '--revision' '" + rev + "'"
+	want := "sh -c J_CICD_AGENT_CONFIG=$HOME/a.yaml j-cicd-agent 'deploy' 'tool' 'tool@sha256:" + sha("a") + "' '--artifacts-stdin' '--revision' '" + rev + "'"
 	if last := runner.calls[len(runner.calls)-1]; last != want {
 		t.Errorf("deploy command:\n got %q\nwant %q", last, want)
 	}
@@ -156,7 +156,7 @@ func TestRollbackLocal(t *testing.T) {
 	if err := p.Rollback(t.Context(), cfg); err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
-	if want := "sh -c j-cicd-agent rollback 'tool'"; runner.calls[0] != want {
+	if want := "sh -c j-cicd-agent 'rollback' 'tool'"; runner.calls[0] != want {
 		t.Errorf("rollback command = %q, want %q", runner.calls[0], want)
 	}
 }

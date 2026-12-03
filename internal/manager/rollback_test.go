@@ -26,7 +26,7 @@ func TestRollbackAsksTheAgentAndIsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.calls) != 1 || r.calls[0].cmd != "ssh -o BatchMode=yes -- deploy@vps /opt/bin/j-cicd-agent rollback 'app-prod'" {
+	if len(r.calls) != 1 || r.calls[0].cmd != "ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- deploy@vps /opt/bin/j-cicd-agent 'rollback' 'app-prod'" {
 		t.Errorf("commands = %+v", r.calls)
 	}
 	got, _ := st.GetRun(run.ID)

@@ -3,12 +3,14 @@ package manager
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"j-cicd/internal/execx"
 	"j-cicd/internal/store"
 )
 
@@ -34,6 +36,13 @@ func (r *recordingRunner) Run(ctx context.Context, dir, name string, args ...str
 	}
 	r.calls = append(r.calls, c)
 	return nil
+}
+
+func (r *recordingRunner) Stream(ctx context.Context, c execx.Cmd) error {
+	if c.Stdin != nil {
+		io.Copy(io.Discard, c.Stdin)
+	}
+	return r.Run(ctx, c.Dir, c.Name, c.Args...)
 }
 
 func (r *recordingRunner) Output(ctx context.Context, dir, name string, args ...string) ([]byte, error) {

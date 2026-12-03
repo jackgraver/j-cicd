@@ -3,11 +3,13 @@ package manager
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"j-cicd/internal/execx"
 	"j-cicd/internal/store"
 )
 
@@ -28,6 +30,14 @@ func (f *fakeRunner) Run(ctx context.Context, dir, name string, args ...string) 
 		return errors.New("exit status 1")
 	}
 	return nil
+}
+
+// Stream runs the call like Run.
+func (f *fakeRunner) Stream(ctx context.Context, c execx.Cmd) error {
+	if c.Stdin != nil {
+		io.Copy(io.Discard, c.Stdin)
+	}
+	return f.Run(ctx, c.Dir, c.Name, c.Args...)
 }
 
 // Output records the call like Run; these tests never need command output.

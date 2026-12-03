@@ -38,6 +38,14 @@ func (f *fakeRunner) RunInput(ctx context.Context, stdin io.Reader, dir, name st
 	return f.Run(ctx, dir, name, args...)
 }
 
+// Stream records the call like RunInput.
+func (f *fakeRunner) Stream(ctx context.Context, c execx.Cmd) error {
+	if c.Stdin != nil {
+		return f.RunInput(ctx, c.Stdin, c.Dir, c.Name, c.Args...)
+	}
+	return f.Run(ctx, c.Dir, c.Name, c.Args...)
+}
+
 func (f *fakeRunner) Run(ctx context.Context, dir, name string, args ...string) error {
 	cmd := strings.Join(append([]string{name}, args...), " ")
 	f.calls = append(f.calls, cmd)

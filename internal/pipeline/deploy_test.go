@@ -64,7 +64,7 @@ func TestDeployRunsLastWithPerCommitTags(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	want := "ssh -o BatchMode=yes -- deploy@vps j-cicd-agent deploy 'demo' 'ghcr.io/o/be:" + rev + "' 'ghcr.io/o/fe:" + rev + "'"
+	want := "ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- deploy@vps j-cicd-agent 'deploy' 'demo' 'ghcr.io/o/be:" + rev + "' 'ghcr.io/o/fe:" + rev + "'"
 	if last := runner.calls[len(runner.calls)-1]; last != want {
 		t.Errorf("last command:\n got %q\nwant %q", last, want)
 	}
@@ -84,7 +84,7 @@ func TestDeployRestrictedToListedImages(t *testing.T) {
 	if err := runWith(t, runner, cfg, deployAll); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	want := []string{"ssh -o BatchMode=yes -- vps sudo /usr/local/bin/j-cicd-agent deploy 'simple-track' 'ghcr.io/o/fe:" + rev + "'"}
+	want := []string{"ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- vps sudo /usr/local/bin/j-cicd-agent 'deploy' 'simple-track' 'ghcr.io/o/fe:" + rev + "'"}
 	assertCalls(t, sshCalls(runner.calls), want)
 }
 
@@ -192,12 +192,6 @@ func TestDeployFailureFailsTheRun(t *testing.T) {
 	}
 }
 
-func TestShellQuote(t *testing.T) {
-	if got, want := shellQuote(`it's`), `'it'\''s'`; got != want {
-		t.Errorf("shellQuote = %s, want %s", got, want)
-	}
-}
-
 func TestDeploySendsTheReleaseComposeFile(t *testing.T) {
 	dir := t.TempDir()
 	compose := "services:\n  backend:\n    image: ${BACKEND_IMAGE}\n"
@@ -213,7 +207,7 @@ func TestDeploySendsTheReleaseComposeFile(t *testing.T) {
 	}
 
 	ssh := sshCalls(runner.calls)
-	want := " --compose-b64 '" + base64.StdEncoding.EncodeToString([]byte(compose)) + "'"
+	want := " '--compose-b64' '" + base64.StdEncoding.EncodeToString([]byte(compose)) + "'"
 	if len(ssh) != 1 || !strings.HasSuffix(ssh[0], want) {
 		t.Errorf("ssh = %q, want it to end with%s", ssh, want)
 	}
