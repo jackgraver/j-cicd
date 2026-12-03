@@ -25,13 +25,13 @@ import (
 // latest can't stand in: by the time anyone rolls back it has moved. So a
 // build with no per-commit tag (no git, or explicit tags: that leave the
 // revision out) can't be deployed, and neither can a build of uncommitted
-// changes unless DeployDirty says so.
+// changes.
 func (p *Pipeline) deployRefs(cfg *config.Config) ([]string, error) {
 	if p.opts.Revision == "" {
 		return nil, errors.New("no git revision to tag it with (is the project a git repository with at least one commit?)")
 	}
-	if strings.HasSuffix(p.opts.Revision, "-dirty") && !p.opts.DeployDirty {
-		return nil, fmt.Errorf("the tree has uncommitted changes (revision %s); commit them, or pass --deploy-dirty to deploy them anyway", p.opts.Revision)
+	if strings.HasSuffix(p.opts.Revision, "-dirty") {
+		return nil, fmt.Errorf("the tree has uncommitted changes (revision %s); a deploy ships a committed release", p.opts.Revision)
 	}
 	if f := cfg.Deploy.ComposeFile; f != "" {
 		if _, err := os.Stat(filepath.Join(p.projectDir, f)); err != nil {

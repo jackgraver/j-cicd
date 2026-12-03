@@ -62,7 +62,7 @@ func cmdAdd(_ context.Context, inv *invocation, o *addOpts) error {
 		return err
 	}
 	log.Printf("registered %q (%s)", p.Name, p.Dir)
-	log.Printf("run it from anywhere with: j-cicd run %s", p.Name)
+	log.Printf("build it from anywhere with: j-cicd build %s", p.Name)
 	return nil
 }
 
@@ -79,9 +79,28 @@ func cmdRemove(_ context.Context, inv *invocation, _ *noOpts) error {
 	return nil
 }
 
+// dataJSON reports whether -o of a command that prints data rather than a
+// run's result (list, history) asked for JSON rather than a table,
+// refusing a format those don't have.
+func dataJSON(output string) (bool, error) {
+	switch output {
+	case outputText:
+		return false, nil
+	case outputJSON:
+		return true, nil
+	}
+	return false, fmt.Errorf("-o %q: use text or json", output)
+}
+
 // listOpts is `list`'s flags.
 type listOpts struct {
-	JSON bool `flag:"json" help:"print projects as a JSON array on stdout"`
+	Output string `flag:"o" value:"text|json" help:"print a table (text) or the projects as a JSON array (json) on stdout"`
+}
+
+// Validate checks -o.
+func (o *listOpts) Validate(*invocation) error {
+	_, err := dataJSON(o.Output)
+	return err
 }
 
 func cmdList(_ context.Context, inv *invocation, o *listOpts) error {
@@ -97,7 +116,7 @@ func cmdList(_ context.Context, inv *invocation, o *listOpts) error {
 	if err != nil {
 		return err
 	}
-	if o.JSON {
+	if asJSON, _ := dataJSON(o.Output); asJSON {
 		type jsonProject struct {
 			Name    string      `json:"name"`
 			Dir     string      `json:"dir"`
@@ -140,21 +159,15 @@ func cmdList(_ context.Context, inv *invocation, o *listOpts) error {
 
 // historyOpts is `history`'s flags.
 type historyOpts struct {
-	Limit  int  `flag:"n,limit" value:"count" help:"show at most this many runs (0 for all)"`
-	Last   bool `flag:"last" help:"show only the most recent run (same as -n 1)"`
-	Checks bool `flag:"checks" help:"include check runs, which are left out by default so the latest run is the latest release"`
-	JSON   bool `flag:"json" help:"print runs as a JSON array on stdout (newest first)"`
+	Limit  int    `flag:"n" value:"count" help:"show at most this many runs (0 for all)"`
+	Checks bool   `flag:"checks" help:"include check runs, which are left out by default so the latest run is the latest release"`
+	Output string `flag:"o" value:"text|json" help:"print a table (text) or the runs as a JSON array, newest first (json), on stdout"`
 }
 
-// Validate turns --last into -n 1, refusing it next to -n.
-func (o *historyOpts) Validate(inv *invocation) error {
-	if o.Last {
-		if inv.IsSet("n") {
-			return errors.New("--last can't be combined with -n or --limit")
-		}
-		o.Limit = 1
-	}
-	return nil
+// Validate checks -o.
+func (o *historyOpts) Validate(*invocation) error {
+	_, err := dataJSON(o.Output)
+	return err
 }
 
 func cmdHistory(_ context.Context, inv *invocation, o *historyOpts) error {
@@ -172,7 +185,7 @@ func cmdHistory(_ context.Context, inv *invocation, o *historyOpts) error {
 	if o.Limit > 0 && len(runs) > o.Limit {
 		runs = runs[:o.Limit]
 	}
-	if o.JSON {
+	if asJSON, _ := dataJSON(o.Output); asJSON {
 		return inv.printJSON(report.RunsOf(runs))
 	}
 	if len(runs) == 0 {
@@ -223,8 +236,7 @@ type logsOpts struct {
 	Stage   string `flag:"stage" value:"s" help:"print only this stage's output, by name (test) or kind and name (\"step test\", \"build app\")"`
 	Grep    string `flag:"grep" value:"re" help:"print only lines matching this regular expression"`
 	Context int    `flag:"C" value:"N" help:"with --grep, lines of context around each match"`
-	Plain   bool   `flag:"plain" help:"strip colour codes and progress-bar redraws (the default when stdout isn't a terminal)"`
-	Raw     bool   `flag:"raw" help:"print the log exactly as recorded, overriding --plain and the non-terminal default"`
+	Raw     bool   `flag:"raw" help:"print the log exactly as recorded; otherwise colour codes and progress-bar redraws are stripped when stdout isn't a terminal"`
 
 	grep *regexp.Regexp
 }
@@ -244,7 +256,7 @@ func (o *logsOpts) Validate(*invocation) error {
 }
 
 func cmdLogs(_ context.Context, inv *invocation, o *logsOpts) error {
-	filter := runlog.Filter{Plain: (o.Plain || !isTerminal(os.Stdout)) && !o.Raw, Stage: o.Stage, Tail: o.Tail, Context: o.Context, Grep: o.grep}
+	filter := runlog.Filter{Plain: !isTerminal(os.Stdout) && !o.Raw, Stage: o.Stage, Tail: o.Tail, Context: o.Context, Grep: o.grep}
 	st, err := inv.store()
 	if err != nil {
 		return err
@@ -321,19 +333,43 @@ func cmdUI(_ context.Context, inv *invocation, _ *noOpts) error {
 	return tui.Run(tui.Options{
 		Store:   st,
 		Version: version,
-		// Each run is its own `j-cicd run` process, detached from the
+		// Each run is its own j-cicd process, detached from the
 		// dashboard, so quitting the dashboard leaves builds running.
 		Launch: func(project string, push bool) error {
-			args := []string{"run", "--quiet"}
-			if !push {
-				args = append(args, "--no-push")
+			args, err := launchArgs(st, project, push)
+			if err != nil {
+				return err
 			}
-			return manager.Launch(st, exe, append(args, project)...)
+			return manager.Launch(st, exe, args...)
 		},
 		Rollback: func(project string) error {
-			return manager.Launch(st, exe, "rollback", "--quiet", project)
+			return manager.Launch(st, exe, "rollback", "-q", project)
 		},
 	})
+}
+
+// launchArgs is the command line of a dashboard run of project: a release
+// (deploy, or build --push for a project with no deploy: section to ship
+// it with) or, without push, a build that publishes nothing. A deploy that
+// would be refused for want of branch: is refused here, where the
+// dashboard can show why, rather than in a background process.
+func launchArgs(st *store.Store, project string, push bool) ([]string, error) {
+	if !push {
+		return []string{"build", "-q", project}, nil
+	}
+	// The config as on disk decides; one that doesn't load is left to the
+	// deploy to report.
+	if p, err := st.Project(project); err == nil {
+		if cfg, err := config.Load(p.ConfigPath(), ""); err == nil {
+			switch {
+			case cfg.Deploy == nil:
+				return []string{"build", "-q", "--push", project}, nil
+			case cfg.Branch == "":
+				return nil, fmt.Errorf("%s: %w (b builds the working tree)", project, manager.ErrNoBranch)
+			}
+		}
+	}
+	return []string{"deploy", "-q", project}, nil
 }
 
 // isTerminal reports whether f is an interactive terminal.

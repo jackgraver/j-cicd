@@ -65,7 +65,7 @@ func TestResolveRunTarget(t *testing.T) {
 
 	run := func(args ...string) (string, string, error) {
 		t.Helper()
-		parsed, err := parseRunArgs(args...)
+		parsed, err := parseBuildArgs(args...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,8 +106,8 @@ func TestAddListRemove(t *testing.T) {
 	if code := appStart([]string{"list"}); code != cli.ExitOK {
 		t.Errorf("list exit = %d", code)
 	}
-	if code := appStart([]string{"run", "demo", "--quiet", "--no-push"}); code != cli.ExitOK {
-		t.Errorf("run by name exit = %d", code)
+	if code := appStart([]string{"build", "demo", "-q"}); code != cli.ExitOK {
+		t.Errorf("build by name exit = %d", code)
 	}
 	if code := appStart([]string{"history", "demo"}); code != cli.ExitOK {
 		t.Errorf("history exit = %d", code)

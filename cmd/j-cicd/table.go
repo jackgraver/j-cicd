@@ -37,15 +37,15 @@ type noOpts struct{}
 func commands() []*command {
 	pipeline := sharedConfig | sharedOutput
 	return []*command{
-		newCommand(command{Name: "run", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline | sharedPlan, Interrupt: true,
-			Summary: "run a pipeline (steps, docker build+push, then deploy)"}, runOpts{}, cmdRun),
+		newCommand(command{Name: "check", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline | sharedPlan, Interrupt: true,
+			Summary: "run only the steps, on the directory as on disk or a commit (--ref)"}, checkOpts{}, cmdCheck),
+		newCommand(command{Name: "build", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline | sharedPlan, Interrupt: true,
+			Summary: "run the steps and build the images and artifacts; --push publishes the images"}, buildOpts{}, cmdBuild),
 		newCommand(command{Name: "deploy", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline | sharedPlan, Interrupt: true,
-			Summary: "plan, then run pinned to the planned commit (one call)"}, deployOpts{}, cmdDeploy),
-		newCommand(command{Name: "check", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline, Interrupt: true,
-			Summary: "run only the steps (no images, push or deploy); --ref checks a commit"}, checkOpts{}, cmdCheck),
+			Summary: "build the release branch's latest commit, push, deploy and verify it"}, deployOpts{}, cmdDeploy),
 		newCommand(command{Name: "merge", Group: groupRelease, Args: "[name|dir] <pr-number>", MinArgs: 1, MaxArgs: 2, Shared: pipeline | sharedPlan, Interrupt: true,
 			Summary: "test a PR merged into its base with the steps; merge it on GitHub if they pass"}, mergeOpts{Method: github.MethodMerge}, cmdMerge),
-		newCommand(command{Name: "rollback", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline, Interrupt: true,
+		newCommand(command{Name: "rollback", Group: groupRelease, Args: "[name|dir]", MaxArgs: 1, Shared: pipeline | sharedPlan, Interrupt: true,
 			Summary: "revert the last deploy on the VPS (images or files, not the database)"}, noOpts{}, cmdRollback),
 
 		newCommand(command{Name: "ui", Group: groupProjects,
@@ -55,10 +55,10 @@ func commands() []*command {
 		newCommand(command{Name: "remove", Aliases: []string{"rm"}, Group: groupProjects, Args: "<name>", MinArgs: 1, MaxArgs: 1,
 			Summary: "unregister a project (its history is kept)"}, noOpts{}, cmdRemove),
 		newCommand(command{Name: "list", Aliases: []string{"ls"}, Group: groupProjects,
-			Summary: "list projects and their latest result"}, listOpts{}, cmdList),
+			Summary: "list projects and their latest result"}, listOpts{Output: outputText}, cmdList),
 
 		newCommand(command{Name: "history", Group: groupRuns, Args: "[name]", MaxArgs: 1,
-			Summary: "list recorded runs, newest first"}, historyOpts{Limit: 20}, cmdHistory),
+			Summary: "list recorded runs, newest first"}, historyOpts{Limit: 20, Output: outputText}, cmdHistory),
 		newCommand(command{Name: "logs", Group: groupRuns, Args: "<run-id|name>", MinArgs: 1, MaxArgs: 1,
 			Summary: "print a run's output (a name means its latest run)"}, logsOpts{}, cmdLogs),
 		newCommand(command{Name: "cancel", Group: groupRuns, Args: "<run-id|name>", MinArgs: 1, MaxArgs: 1,
@@ -77,18 +77,20 @@ const helpIntro = `j-cicd - build, test and ship your projects from one place
 
 With no command, at a terminal, j-cicd opens the dashboard (ui).`
 
-const helpOutro = `Output: at a terminal, run streams everything. Anywhere else (a pipe, a
-script, an agent) it prints one line per stage and, if something fails, the
-last lines of the failing command; -v streams everything, --quiet prints only
-the final status. The full output is always recorded: j-cicd logs <run-id>.
---json (run, rollback, check, merge, deploy, list, history) prints machine-readable
-results on stdout; --brief prints one line on success and only the failure
-object otherwise; prose and progress always go to stderr. run --plan shows what would
-happen without doing it.
+const helpOutro = `Output: -o says what stdout carries and -v/-q how much goes on stderr.
+At a terminal, check, build, deploy, merge and rollback stream everything on
+stderr. Anywhere else (a pipe, a script, an agent) they print one line per
+stage and, if something fails, the last lines of the failing command; -v
+streams everything, -q prints only the final status. The full output is
+always recorded: j-cicd logs <run-id>. -o json prints one result object on
+stdout (list and history: a JSON array); -o brief prints one line on success
+and only the failure object otherwise; prose and progress always go to
+stderr. --plan (every Release command) shows what would happen without doing
+it; rollback --plan asks the deploy host what it would revert to.
 
 Exit status: 0 success; 1 the pipeline (or rollback) failed or was cancelled;
 2 usage error; 3 config could not be loaded. Check it directly: in a pipeline
-like "j-cicd run x | tail", $? is tail's, not j-cicd's (use set -o pipefail).
+like "j-cicd deploy x | tail", $? is tail's, not j-cicd's (use set -o pipefail, or -o json).
 
 Every run is recorded under the state dir ($` + store.HomeEnv + `, else
 $XDG_STATE_HOME/j-cicd, else ~/.local/state/j-cicd).`
@@ -107,6 +109,7 @@ func newApp(stdout, stderr io.Writer) (*cli.App[*invocation], error) {
 		UsageFailed: func(inv *invocation, args []string, parsed bool, err error) {
 			inv.usageFailed(args, parsed, err)
 		},
+		Validate: (*invocation).validate,
 		// Ctrl-C / SIGTERM cancels a run: in-flight steps are killed
 		// rather than left running after j-cicd is gone, and the run is
 		// recorded as cancelled. SIGTERM is also how the dashboard

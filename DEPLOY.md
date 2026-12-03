@@ -2,7 +2,9 @@
 
 Notes from the first end-to-end run of j-cicd on `simple-track`, including a
 production image build. Written as a runbook, with the things that bit us
-called out where they bit.
+called out where they bit. Historical: the commands below predate the
+`check`/`build`/`deploy` split and the `branch:` requirement for deploys;
+`j-cicd guide` has the current ones.
 
 ## Prerequisites
 

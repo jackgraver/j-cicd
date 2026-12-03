@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"regexp"
 	"strings"
 	"testing"
@@ -9,13 +10,15 @@ import (
 	"j-cicd/internal/guide"
 )
 
-// subcommands and flags every agent needs to know about. If one is added to
-// the CLI without being listed here and in the guide, the guide has drifted.
+// What the guide's prose has to cover: the commands and the flags its
+// workflows rely on. Every command and flag also appears in the generated
+// command reference (see TestGuideReferenceListsEveryFlag), but a
+// workflow nobody wrote down is what this catches.
 var guideMustMention = []string{
-	"run", "rollback", "add", "remove", "list", "history", "logs", "cancel",
+	"check", "build", "deploy", "merge", "rollback", "add", "remove", "list", "history", "logs", "cancel",
 	"init", "ui", "version", "guide",
-	"--plan", "--json", "--no-push", "--no-deploy", "--deploy-dirty", "-v", "--quiet", "--tail",
-	"--stage", "--grep", "--raw", "--commit", "--brief", "--short", "--ref", "--last", "--limit", "--checks", "deploy", "check", "merge", "--method", "--deploy",
+	"--plan", "-o", "-v", "-q", "--push", "--commit", "--ref", "--deploy", "--method",
+	"--tail", "--stage", "--grep", "--raw", "-f", "-n", "--checks", "--short",
 }
 
 // mentioned reports whether the guide names w as a command or flag: as a
@@ -32,7 +35,7 @@ func mentioned(g, w string) bool {
 	return false
 }
 
-func TestGuideMentionsEverything(t *testing.T) {
+func TestGuideProseMentionsTheWorkflows(t *testing.T) {
 	g := guide.Text()
 	for _, w := range guideMustMention {
 		if !mentioned(g, w) {
@@ -76,5 +79,33 @@ func TestGuideCommand(t *testing.T) {
 	}
 	if _, _, err := dispatch(t, "guide", "x"); cli.ExitCode(err) != cli.ExitUsage {
 		t.Fatalf("want usage error for extra argument, got %v", err)
+	}
+}
+
+// The printed guide ends with a reference generated from the table: every
+// command with its arguments and every flag it takes.
+func TestGuideReferenceListsEveryFlag(t *testing.T) {
+	out, _, err := dispatch(t, "guide")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := out[strings.Index(out, "## Command reference"):]
+	app, err := newApp(io.Discard, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range app.Table.Commands {
+		if !strings.Contains(ref, "`j-cicd "+c.Name) {
+			t.Errorf("reference lacks %s", c.Name)
+		}
+		flags, _ := app.Flags(c)
+		for _, f := range flags {
+			if !strings.Contains(ref, "- `"+f.Synopsis()+"`: "+f.Help) {
+				t.Errorf("reference lacks %s %s", c.Name, f.Synopsis())
+			}
+		}
+	}
+	if short, _, _ := dispatch(t, "guide", "--short"); strings.Contains(short, "## Command reference") {
+		t.Error("--short includes the reference")
 	}
 }

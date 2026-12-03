@@ -34,10 +34,11 @@ func TargetFor(p store.Project) Target {
 // Options are the per-invocation settings of a run.
 type Options struct {
 	Push bool
-	// Deploy runs the config's deploy: stage after pushing; DeployDirty
-	// allows that for a build of uncommitted changes.
-	Deploy, DeployDirty bool
-	// Commit pins a release-branch run to one commit (as `run --plan`
+	// Deploy runs the config's deploy: stage after pushing. It needs
+	// branch: in the config: a deploy ships a commit of the release
+	// branch, never the working tree.
+	Deploy bool
+	// Commit pins a release-branch run to one commit (as `deploy --plan`
 	// reports) instead of the branch's tip, so a run can't build something
 	// other than what was reviewed. It needs branch: in the config.
 	Commit string
@@ -102,7 +103,7 @@ func Run(ctx context.Context, st *store.Store, t Target, opts Options) (store.Ru
 	}
 	defer unlock()
 
-	src, err := resolveBuild(ctx, t, opts.Commit)
+	src, err := resolveBuild(ctx, t, opts)
 	if err != nil {
 		return store.Run{}, err
 	}

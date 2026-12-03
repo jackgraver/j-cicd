@@ -28,20 +28,16 @@ const DefaultTimeout = 60 * time.Minute
 // from the project's config.
 type Options struct {
 	// Push reports whether built images should be pushed to their
-	// registry (false for --no-push).
+	// registry (false for `build` without --push).
 	Push bool
 	// Deploy reports whether the config's deploy: stage should run
-	// (false for --no-deploy). It never runs without Push: the VPS can
+	// (false for `build`, even with --push). It never runs without Push: the VPS can
 	// only pull what was pushed.
 	Deploy bool
 	// Revision is the per-commit tag this run's images get (from
 	// detect.GitRevision, "" if unknown). It is what the deploy stage
 	// hands to the VPS.
 	Revision string
-	// DeployDirty allows deploying a build of uncommitted changes (a
-	// "-dirty" revision). Off by default so work in progress can't reach
-	// production by accident.
-	DeployDirty bool
 	// StepsOnly runs just the config's steps: no docker check, images,
 	// artifacts or deploy. It is what `j-cicd check` uses to ask "would the
 	// steps pass?" without publishing or deploying anything.
@@ -190,7 +186,7 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 			return stageErr(KindBuild, img.Label(), err, "docker build (%s) failed: %v", img.Label(), err)
 		}
 		if !p.opts.Push {
-			p.opts.Logger.Printf("skipping push for %s (--no-push)", img.Label())
+			p.opts.Logger.Printf("skipping push for %s (build without --push)", img.Label())
 			continue
 		}
 		p.stage(KindPush, img.Label())
@@ -215,10 +211,8 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 
 	switch {
 	case cfg.Deploy == nil:
-	case !p.opts.Push:
-		p.opts.Logger.Printf("skipping deploy (--no-push: a build-only run publishes nothing)")
-	case !p.opts.Deploy:
-		p.opts.Logger.Printf("skipping deploy (--no-deploy)")
+	case !p.opts.Push || !p.opts.Deploy:
+		p.opts.Logger.Printf("skipping deploy (build: use deploy to deploy)")
 	default:
 		target := cfg.Deploy.Target()
 		p.stage(KindDeploy, target)

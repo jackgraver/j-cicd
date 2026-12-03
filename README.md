@@ -22,16 +22,20 @@ GOBIN=~/.local/bin go install ./cmd/...   # from a checkout; re-run after pullin
 
 ```sh
 j-cicd add ~/code/my-app      # register (needs a .cicd.yaml; see j-cicd init)
-j-cicd run my-app             # run it from anywhere
+j-cicd check my-app           # run its steps (tests, lint) on the working tree
+j-cicd build my-app           # steps + images/artifacts, nothing published
+j-cicd deploy my-app --plan   # what a deploy would ship (needs branch: in the config)
+j-cicd deploy my-app          # build the release branch, push, deploy, verify
 j-cicd merge my-app 12        # test PR #12 merged into main, merge it on GitHub if it passes
 j-cicd history                # what ran, when, and how it went
 j-cicd rollback my-app        # revert the last deploy on the VPS (images, not the database)
 j-cicd guide                  # operating guide for AI agents (version-matched)
-j-cicd                        # dashboard: pick a project, run, watch logs
+j-cicd                        # dashboard: pick a project, release or build, watch logs
 ```
 
 **Status:** Build, test, push, deploy and the multi-project manager work end to end. Failure investigation coming later.
 
-For more details, see [CLAUDE.md](CLAUDE.md). For running it against a real
+How it behaves is in the operating guide (`j-cicd guide`); for the code, see
+[CLAUDE.md](CLAUDE.md). For running it against a real
 project, see [DEPLOY.md](DEPLOY.md); for the VPS deploy agent and its setup,
 see [AGENT.md](AGENT.md).

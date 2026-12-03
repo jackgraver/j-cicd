@@ -131,7 +131,7 @@ func TestReleaseBranchBuildsCommittedBranchNotWorkingTree(t *testing.T) {
 	}
 
 	// Tagged and deployed as main's commit, even though the working
-	// tree is dirty, and with no --deploy-dirty.
+	// tree is dirty.
 	if run.Revision != mainRev {
 		t.Errorf("revision = %q, want %q", run.Revision, mainRev)
 	}

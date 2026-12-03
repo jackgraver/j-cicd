@@ -56,7 +56,7 @@ func TestPushNeedsConfirmation(t *testing.T) {
 	if len(*launches) != 0 {
 		t.Fatal("pushed without confirmation")
 	}
-	if !strings.Contains(m.View(), "PUSH alpha?") {
+	if !strings.Contains(m.View(), "Release alpha: build, PUSH and deploy it?") {
 		t.Errorf("no confirmation prompt shown:\n%s", m.View())
 	}
 	press(m, "n")

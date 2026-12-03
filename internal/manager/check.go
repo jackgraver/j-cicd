@@ -3,11 +3,14 @@ package manager
 import (
 	"context"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"j-cicd/internal/pipeline"
 	"j-cicd/internal/store"
 )
 
@@ -69,6 +72,48 @@ func Check(ctx context.Context, st *store.Store, t Target, ref string, opts Opti
 		defer prep.cleanup()
 		return execute(ctx, prep, opts, env)
 	})
+}
+
+// PlanCheck is what Check(t, ref) would run, worked out without running
+// it: the source (the directory as on disk, or ref's commit) and the steps
+// of the config that would be used. A ref that isn't a commit is a problem
+// in the plan; a config that doesn't load is a *ConfigError.
+func PlanCheck(ctx context.Context, st *store.Store, t Target, ref string) (*Plan, error) {
+	src, err := localBuild(t)
+	if err != nil {
+		return nil, err
+	}
+	if src.cfgErr != nil {
+		return nil, &ConfigError{Err: src.cfgErr}
+	}
+	plan := &Plan{Project: t.Name, Dir: src.dir, Revision: src.revision, stepsOnly: true}
+	cfg := src.cfg
+	if ref == "" {
+		// Only a check of the directory takes the project's lock.
+		if active, busy, _ := Busy(st, t.Name); busy {
+			plan.Busy = active.ID
+		}
+		plan.Dirty = strings.HasSuffix(src.revision, "-dirty")
+	} else {
+		rel, err := resolveRef(ctx, src.dir, ref)
+		if err != nil {
+			plan.Problems = append(plan.Problems, err.Error())
+			return plan, nil
+		}
+		plan.Ref, plan.Revision = ref, rel.revision
+		env := &runEnv{out: io.Discard, log: log.New(io.Discard, "", 0), run: &store.Run{}}
+		snapDir := filepath.Join(st.Root(), "plans", fmt.Sprintf("%s-check-%d", t.Name, os.Getpid()))
+		prep, err := prepareRef(ctx, snapDir, src.dir, src.configPath, rel, env)
+		if err != nil {
+			return nil, err
+		}
+		defer prep.cleanup()
+		cfg = prep.cfg
+	}
+	for _, s := range cfg.Steps {
+		plan.Steps = append(plan.Steps, pipeline.PlanStep{Name: s.Name, Run: s.Run, Dir: s.Dir})
+	}
+	return plan, nil
 }
 
 // resolveRef turns a commit-ish into the commit to check out.
