@@ -2,10 +2,12 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -24,11 +26,15 @@ type fakeTarget struct {
 	calls   []string
 	stops   []string // pre_swap containers Abandon stopped
 	kept    map[string][]Release
+	stored  map[string]bool // releases in the agent's store (pulled, received)
 	point   func(string)
+	// persist, if set, is a file live is written to on every change, so
+	// a fresh process can pick the machine up where a killed one left it.
+	persist string
 }
 
 func newFakeTarget() *fakeTarget {
-	return &fakeTarget{live: Releases{}, broken: map[string]bool{}, fail: map[string]error{}}
+	return &fakeTarget{live: Releases{}, broken: map[string]bool{}, fail: map[string]error{}, stored: map[string]bool{}}
 }
 
 func (f *fakeTarget) record(call string) error {
@@ -62,8 +68,26 @@ func (f *fakeTarget) liveCopy() Releases {
 
 func (f *fakeTarget) set(name string, r Release) {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.live[name] = r.bare()
-	f.mu.Unlock()
+	if f.persist != "" {
+		data, _ := json.Marshal(f.live)
+		if err := writeFileAtomic(f.persist, data, 0o600); err != nil {
+			panic(err)
+		}
+	}
+}
+
+// loadFakeTarget is a fakeTarget whose live system persists in path.
+func loadFakeTarget(path string) *fakeTarget {
+	f := newFakeTarget()
+	f.persist = path
+	if data, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(data, &f.live); err != nil {
+			panic(err)
+		}
+	}
+	return f
 }
 
 func (f *fakeTarget) Kind() Kind { return KindImages }
@@ -90,6 +114,9 @@ func (f *fakeTarget) Stage(_ context.Context, committed, want Releases) (Plan, e
 	var p Plan
 	for _, name := range sortedNames(want) {
 		w := want[name]
+		f.mu.Lock()
+		f.stored[w.Ref] = true
+		f.mu.Unlock()
 		c := Change{Component: name, To: w}
 		if cur, ok := committed[name]; ok {
 			if cur.same(w) {
@@ -172,8 +199,19 @@ func (f *fakeTarget) Abandon(_ context.Context, j *Journal) error {
 func (f *fakeTarget) Prune(keep map[string][]Release) error {
 	f.record("Prune")
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.kept = keep
-	f.mu.Unlock()
+	refs := map[string]bool{}
+	for _, rs := range keep {
+		for _, r := range rs {
+			refs[r.Ref] = true
+		}
+	}
+	for ref := range f.stored {
+		if !refs[ref] {
+			delete(f.stored, ref)
+		}
+	}
 	return nil
 }
 
