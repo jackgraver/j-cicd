@@ -46,6 +46,8 @@ type planFlag struct {
 // the state store, opened on first use.
 type invocation struct {
 	*cli.Call
+	// shared is the command's Shared bits: which of these it takes.
+	shared uint
 	config configFlag
 	output outputFlags
 	plan   planFlag
@@ -56,7 +58,7 @@ type invocation struct {
 // newInvocation is the dispatcher's App.Shared: the invocation for cmd,
 // and the shared flag structs to bind for it.
 func newInvocation(cmd *cli.Command[*invocation], call *cli.Call) (*invocation, []any) {
-	inv := &invocation{Call: call}
+	inv := &invocation{Call: call, shared: cmd.Shared}
 	var shared []any
 	if cmd.Shared&sharedConfig != 0 {
 		shared = append(shared, &inv.config)
@@ -68,6 +70,21 @@ func newInvocation(cmd *cli.Command[*invocation], call *cli.Call) (*invocation, 
 		shared = append(shared, &inv.plan)
 	}
 	return inv, shared
+}
+
+// usageFailed is the dispatcher's App.UsageFailed: a command that takes
+// the output flags prints a usage mistake as a --json error object too.
+// If the flags didn't parse, the shared ones may be only partly set (the
+// flag package stops at the bad one), so the raw arguments decide.
+func (inv *invocation) usageFailed(args []string, parsed bool, err error) {
+	if inv.shared&sharedOutput == 0 {
+		return
+	}
+	if !parsed {
+		inv.output.JSON = hasBoolFlag(args, "json")
+		inv.output.Brief = hasBoolFlag(args, "brief")
+	}
+	_ = inv.fail(err, "")
 }
 
 // store opens the state store, once.

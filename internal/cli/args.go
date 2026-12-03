@@ -1,7 +1,10 @@
 // Package cli holds what the j-cicd and j-cicd-agent binaries share at the
-// command boundary: argument parsing, the exit codes and ExitError. It
-// does no I/O of its own: printing usage and calling os.Exit stay in each
-// binary's package main.
+// command boundary: the command table (Table, Command, NewCommand), flags
+// bound from tagged option structs (BindFlags), the dispatcher that parses
+// an invocation and runs its command (App), generated help, the exit codes
+// and ExitError. It writes only to the io.Writers it is given; reaching
+// for os.Stdout, logging and calling os.Exit stay in each binary's
+// package main.
 package cli
 
 import (
