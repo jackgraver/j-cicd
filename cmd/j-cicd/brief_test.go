@@ -19,7 +19,7 @@ func TestMergeRejectsBadArgs(t *testing.T) {
 		{"app", "12", "--method=fast"},
 		{"app", "12", "--deploy-dirty"}, // without --deploy
 	} {
-		if err := cmdMerge(args); err == nil || cli.ExitCode(err) != cli.ExitUsage {
+		if _, _, err := dispatch(t, append([]string{"merge"}, args...)...); cli.ExitCode(err) != cli.ExitUsage {
 			t.Errorf("merge %q: err = %v, want usage error", args, err)
 		}
 	}
@@ -27,7 +27,7 @@ func TestMergeRejectsBadArgs(t *testing.T) {
 
 func TestDeployRejectsConflictingFlags(t *testing.T) {
 	for _, flag := range []string{"--plan", "--commit=abc", "--no-push", "--no-deploy"} {
-		if err := cmdDeploy([]string{flag}); err == nil || cli.ExitCode(err) != cli.ExitUsage {
+		if _, _, err := dispatch(t, "deploy", flag); cli.ExitCode(err) != cli.ExitUsage {
 			t.Errorf("deploy %s: err = %v, want usage error", flag, err)
 		}
 	}
@@ -41,8 +41,8 @@ func TestGuideShort(t *testing.T) {
 	if len(short) > len(guide.Text())/3 {
 		t.Errorf("short guide is %d bytes of %d: not short", len(short), len(guide.Text()))
 	}
-	if err := cmdGuide([]string{"--short"}); err != nil {
-		t.Fatal(err)
+	if out, _, err := dispatch(t, "guide", "--short"); err != nil || !strings.HasSuffix(out, short) {
+		t.Fatalf("guide --short: %v\n%s", err, out)
 	}
 }
 
@@ -62,11 +62,10 @@ func TestHistoryLastAndLimit(t *testing.T) {
 	}
 	count := func(args ...string) int {
 		var runs []map[string]any
-		out := captureStdout(t, func() {
-			if err := cmdHistory(append([]string{"histproj", "--json"}, args...)); err != nil {
-				t.Fatal(err)
-			}
-		})
+		out, _, err := dispatch(t, append([]string{"history", "histproj", "--json"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := json.Unmarshal([]byte(out), &runs); err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}

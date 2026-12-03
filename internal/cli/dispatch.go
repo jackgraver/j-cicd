@@ -64,7 +64,7 @@ func (a *App[I]) Dispatch(args []string) error {
 		return UsageError(fmt.Errorf("unknown command %q%s (run \"%s help\" for the list)", args[0], hint, t.Program))
 	}
 
-	inv, opts, err := a.parse(c, args[1:])
+	_, inv, opts, err := a.Parse(args)
 	if errors.Is(err, flag.ErrHelp) {
 		return a.commandHelp(c)
 	}
@@ -80,9 +80,23 @@ func (a *App[I]) Dispatch(args []string) error {
 	return c.run(ctx, inv, opts)
 }
 
-// parse binds c's flags, parses args into them and checks the result,
-// returning the invocation and options to run c with. flag.ErrHelp means
-// -h was given.
+// Parse finds the command args names, binds its flags, parses the rest of
+// args into them and checks the result: everything Dispatch does short of
+// running the command. It returns the invocation and options to run it
+// with; flag.ErrHelp means -h was given.
+func (a *App[I]) Parse(args []string) (*Command[I], I, any, error) {
+	var zero I
+	if len(args) == 0 {
+		return nil, zero, nil, UsageError(errors.New("no command"))
+	}
+	c, ok := a.Table.Lookup(args[0])
+	if !ok {
+		return nil, zero, nil, UsageError(fmt.Errorf("unknown command %q", args[0]))
+	}
+	inv, opts, err := a.parse(c, args[1:])
+	return c, inv, opts, err
+}
+
 func (a *App[I]) parse(c *Command[I], args []string) (I, any, error) {
 	call := &Call{Program: a.Table.Program, Command: c.Name, Stdout: a.Stdout, Stderr: a.Stderr}
 	fs, inv, opts, flags, err := a.bind(c, call)
@@ -122,8 +136,8 @@ func (a *App[I]) parse(c *Command[I], args []string) (I, any, error) {
 	call.set = map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { call.set[canonical[f.Name]] = true })
 
-	if v, ok := opts.(Validator); ok {
-		if err := v.Validate(call); err != nil {
+	if v, ok := opts.(Validator[I]); ok {
+		if err := v.Validate(inv); err != nil {
 			// A usage error, unless it already says how to exit.
 			return fail(true, err)
 		}

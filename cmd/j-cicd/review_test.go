@@ -9,9 +9,10 @@ import (
 )
 
 func TestHistoryLastConflictsWithLimit(t *testing.T) {
-	err := cmdHistory([]string{"--last", "-n", "5"})
-	if err == nil || cli.ExitCode(err) != cli.ExitUsage {
-		t.Errorf("err = %v, want usage error", err)
+	for _, args := range [][]string{{"--last", "-n", "5"}, {"--limit=5", "--last"}} {
+		if _, _, err := dispatch(t, append([]string{"history"}, args...)...); cli.ExitCode(err) != cli.ExitUsage {
+			t.Errorf("history %q: err = %v, want usage error", args, err)
+		}
 	}
 }
 

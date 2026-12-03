@@ -87,20 +87,12 @@ func synopsis[I any](program string, c *Command[I], hasFlags bool) string {
 }
 
 // Suggest is the command name closest to a mistyped one, for "did you
-// mean": within two edits (a swap of neighbours counting as one), or else
-// the only command name it is a prefix of. "" if nothing is close.
+// mean": the only command name it's a prefix of ("hist"), else the
+// nearest name or alias within two edits, a swap of neighbours counting as
+// one ("rnu"). "" if nothing is close.
 func (t *Table[I]) Suggest(typed string) string {
-	best, bestDist := "", 3
-	for _, c := range t.Commands {
-		for _, n := range c.names() {
-			// Two edits turn any two-letter word into any other.
-			if d := editDistance(typed, n); d < bestDist && d < len(typed) {
-				best, bestDist = c.Name, d
-			}
-		}
-	}
-	if best != "" || typed == "" {
-		return best
+	if typed == "" {
+		return ""
 	}
 	var prefixed []string
 	for _, c := range t.Commands {
@@ -111,7 +103,17 @@ func (t *Table[I]) Suggest(typed string) string {
 	if len(prefixed) == 1 {
 		return prefixed[0]
 	}
-	return ""
+	best, bestDist := "", 3
+	for _, c := range t.Commands {
+		for _, n := range c.names() {
+			// Below len(typed): two edits turn any two-letter word
+			// into any other.
+			if d := editDistance(typed, n); d < bestDist && d < len(typed) {
+				best, bestDist = c.Name, d
+			}
+		}
+	}
+	return best
 }
 
 // editDistance is the optimal string alignment distance between a and b:

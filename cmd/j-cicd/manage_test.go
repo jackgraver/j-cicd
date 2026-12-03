@@ -65,11 +65,11 @@ func TestResolveRunTarget(t *testing.T) {
 
 	run := func(args ...string) (string, string, error) {
 		t.Helper()
-		parsed, err := parseRunArgs(args)
+		parsed, err := parseRunArgs(args...)
 		if err != nil {
 			t.Fatal(err)
 		}
-		target, err := resolveRunTarget(st, parsed)
+		target, err := resolveRunTarget(st, parsed.target)
 		return target.Name, target.Dir, err
 	}
 

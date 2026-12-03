@@ -3,7 +3,9 @@
 j-cicd builds, tests, pushes and deploys registered projects. This guide is
 compiled into the binary you are running, so it matches this version. Prefer
 asking the tool over trusting remembered details: `j-cicd run --plan`,
-`j-cicd <command> -h`, `j-cicd logs`.
+`j-cicd <command> -h`, `j-cicd logs`. Help (`j-cicd help`, `-h`) goes to
+stdout with exit 0; a mistyped command is a usage error (exit 2) that
+suggests the nearest one.
 
 ## Short version
 

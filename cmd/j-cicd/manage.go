@@ -1,8 +1,8 @@
 package main
 
 import (
+	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -23,44 +23,18 @@ import (
 	"j-cicd/internal/tui"
 )
 
-// parseFlagsOnly parses a subcommand's flags and returns its positional
-// arguments, which must number between minArgs and maxArgs.
-//
-// Go's flag package stops parsing at the first non-flag argument, so a
-// single Parse of the raw argv would leave every flag after a positional
-// unconsumed and silently discarded — `j-cicd run . --no-push` would push.
-// Parsing repeatedly, peeling off one positional each time it stops, makes
-// flags work on either side of the positionals.
-func parseFlagsOnly(fs *flag.FlagSet, args []string, usage string, minArgs, maxArgs int) ([]string, error) {
-	positional, err := cli.ParseInterleaved(fs, args)
-	if err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintf(os.Stderr, "Usage: j-cicd %s %s\n", fs.Name(), usage)
-			fs.SetOutput(os.Stderr)
-			fs.PrintDefaults()
-			return nil, flag.ErrHelp
-		}
-		return nil, cli.UsageError(fmt.Errorf("%w (run \"j-cicd %s -h\" for usage)", err, fs.Name()))
-	}
-	if len(positional) < minArgs || len(positional) > maxArgs {
-		return nil, cli.UsageError(fmt.Errorf("usage: j-cicd %s %s", fs.Name(), usage))
-	}
-	return positional, nil
+// addOpts is `add`'s own flags.
+type addOpts struct {
+	Name string `flag:"name" value:"n" help:"name to register the project under (default: the config's name)"`
 }
 
-func cmdAdd(args []string) error {
-	fs := flag.NewFlagSet("add", flag.ContinueOnError)
-	name := fs.String("name", "", "name to register the project under (default: the config's name)")
-	configPath := fs.String("config", "", "pipeline config, if not <project-dir>/"+config.DefaultFile)
-	pos, err := parseFlagsOnly(fs, args, "[project-dir] [--name n] [--config path]", 0, 1)
-	if err != nil {
-		return err
+func cmdAdd(_ context.Context, inv *invocation, o *addOpts) error {
+	dir := inv.firstArg()
+	if dir == "" {
+		dir = "."
 	}
-	dir := "."
-	if len(pos) == 1 {
-		dir = pos[0]
-	}
-	cfgPath := *configPath
+	configPath := inv.config.Config
+	cfgPath := configPath
 	if cfgPath == "" {
 		cfgPath = filepath.Join(dir, config.DefaultFile)
 	}
@@ -69,21 +43,21 @@ func cmdAdd(args []string) error {
 	// first run; better to say so now.
 	cfg, err := config.Load(cfgPath, "")
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) && *configPath == "" {
+		if errors.Is(err, os.ErrNotExist) && configPath == "" {
 			return &cli.ExitError{Code: cli.ExitConfig, Err: fmt.Errorf("%w\n(create one with: j-cicd init %s)", err, dir)}
 		}
 		return &cli.ExitError{Code: cli.ExitConfig, Err: err}
 	}
 
-	projectName := *name
+	projectName := o.Name
 	if projectName == "" {
 		projectName = nameFromDir(cfg.Name)
 	}
-	st, err := openStore()
+	st, err := inv.store()
 	if err != nil {
 		return err
 	}
-	p, err := st.AddProject(store.Project{Name: projectName, Dir: dir, Config: *configPath})
+	p, err := st.AddProject(store.Project{Name: projectName, Dir: dir, Config: configPath})
 	if err != nil {
 		return err
 	}
@@ -92,30 +66,26 @@ func cmdAdd(args []string) error {
 	return nil
 }
 
-func cmdRemove(args []string) error {
-	fs := flag.NewFlagSet("remove", flag.ContinueOnError)
-	pos, err := parseFlagsOnly(fs, args, "<name>", 1, 1)
+func cmdRemove(_ context.Context, inv *invocation, _ *noOpts) error {
+	st, err := inv.store()
 	if err != nil {
 		return err
 	}
-	st, err := openStore()
-	if err != nil {
+	name := inv.Args[0]
+	if err := st.RemoveProject(name); err != nil {
 		return err
 	}
-	if err := st.RemoveProject(pos[0]); err != nil {
-		return err
-	}
-	log.Printf("unregistered %q (its run history is kept; files on disk are untouched)", pos[0])
+	log.Printf("unregistered %q (its run history is kept; files on disk are untouched)", name)
 	return nil
 }
 
-func cmdList(args []string) error {
-	fs := flag.NewFlagSet("list", flag.ContinueOnError)
-	asJSON := fs.Bool("json", false, "print projects as a JSON array on stdout")
-	if _, err := parseFlagsOnly(fs, args, "[--json]", 0, 0); err != nil {
-		return err
-	}
-	st, err := openStore()
+// listOpts is `list`'s flags.
+type listOpts struct {
+	JSON bool `flag:"json" help:"print projects as a JSON array on stdout"`
+}
+
+func cmdList(_ context.Context, inv *invocation, o *listOpts) error {
+	st, err := inv.store()
 	if err != nil {
 		return err
 	}
@@ -127,7 +97,7 @@ func cmdList(args []string) error {
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if o.JSON {
 		type jsonProject struct {
 			Name    string      `json:"name"`
 			Dir     string      `json:"dir"`
@@ -143,7 +113,7 @@ func cmdList(args []string) error {
 			}
 			out = append(out, jp)
 		}
-		return printJSON(out)
+		return inv.printJSON(out)
 	}
 	if len(projects) == 0 {
 		log.Printf("no projects registered yet — add one with: j-cicd add <project-dir>")
@@ -151,7 +121,7 @@ func cmdList(args []string) error {
 	}
 
 	now := time.Now()
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(inv.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tLAST RUN\tSTATUS\tDIR")
 	for _, p := range projects {
 		when, status := "never", "-"
@@ -168,45 +138,42 @@ func cmdList(args []string) error {
 	return tw.Flush()
 }
 
-func cmdHistory(args []string) error {
-	fs := flag.NewFlagSet("history", flag.ContinueOnError)
-	limit := fs.Int("n", 20, "show at most this many runs (0 for all)")
-	fs.IntVar(limit, "limit", 20, "same as -n")
-	last := fs.Bool("last", false, "show only the most recent run (same as -n 1)")
-	checks := fs.Bool("checks", false, "include check runs, which are left out by default so the latest run is the latest release")
-	asJSON := fs.Bool("json", false, "print runs as a JSON array on stdout (newest first)")
-	pos, err := parseFlagsOnly(fs, args, "[name] [-n count | --limit count | --last] [--checks] [--json]", 0, 1)
-	if err != nil {
-		return err
-	}
-	if *last {
-		set := false
-		fs.Visit(func(f *flag.Flag) { set = set || f.Name == "n" || f.Name == "limit" })
-		if set {
-			return cli.UsageError(errors.New("--last can't be combined with -n or --limit"))
+// historyOpts is `history`'s flags.
+type historyOpts struct {
+	Limit  int  `flag:"n,limit" value:"count" help:"show at most this many runs (0 for all)"`
+	Last   bool `flag:"last" help:"show only the most recent run (same as -n 1)"`
+	Checks bool `flag:"checks" help:"include check runs, which are left out by default so the latest run is the latest release"`
+	JSON   bool `flag:"json" help:"print runs as a JSON array on stdout (newest first)"`
+}
+
+// Validate turns --last into -n 1, refusing it next to -n.
+func (o *historyOpts) Validate(inv *invocation) error {
+	if o.Last {
+		if inv.IsSet("n") {
+			return errors.New("--last can't be combined with -n or --limit")
 		}
-		*limit = 1
+		o.Limit = 1
 	}
-	st, err := openStore()
+	return nil
+}
+
+func cmdHistory(_ context.Context, inv *invocation, o *historyOpts) error {
+	st, err := inv.store()
 	if err != nil {
 		return err
 	}
-	project := ""
-	if len(pos) == 1 {
-		project = pos[0]
-	}
-	runs, err := st.Runs(project, 0)
+	runs, err := st.Runs(inv.firstArg(), 0)
 	if err != nil {
 		return err
 	}
-	if !*checks {
+	if !o.Checks {
 		runs = slices.DeleteFunc(runs, func(r store.Run) bool { return r.Kind == store.KindCheck })
 	}
-	if *limit > 0 && len(runs) > *limit {
-		runs = runs[:*limit]
+	if o.Limit > 0 && len(runs) > o.Limit {
+		runs = runs[:o.Limit]
 	}
-	if *asJSON {
-		return printJSON(report.RunsOf(runs))
+	if o.JSON {
+		return inv.printJSON(report.RunsOf(runs))
 	}
 	if len(runs) == 0 {
 		log.Printf("no runs recorded yet")
@@ -214,7 +181,7 @@ func cmdHistory(args []string) error {
 	}
 
 	now := time.Now()
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	tw := tabwriter.NewWriter(inv.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "RUN\tPROJECT\tSTATUS\tSTARTED\tTOOK\tREVISION\tMODE\tERROR")
 	for _, r := range runs {
 		fmt.Fprintf(tw, "%s\t%s\t%s %s\t%s\t%s\t%s\t%s\t%s\n",
@@ -249,33 +216,40 @@ func findRun(st *store.Store, ref string) (store.Run, error) {
 	return runs[0], nil
 }
 
-func cmdLogs(args []string) error {
-	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
-	follow := fs.Bool("f", false, "keep printing output until the run finishes (raw, unfiltered)")
-	tail := fs.Int("tail", 0, "print only the last N lines (0 for all)")
-	stage := fs.String("stage", "", "print only this stage's output, by name (test) or kind and name (\"step test\", \"build app\")")
-	grep := fs.String("grep", "", "print only lines matching this regular expression")
-	ctxLines := fs.Int("C", 0, "with --grep, lines of context around each match")
-	plain := fs.Bool("plain", false, "strip colour codes and progress-bar redraws (the default when stdout isn't a terminal)")
-	raw := fs.Bool("raw", false, "print the log exactly as recorded, overriding --plain and the non-terminal default")
-	pos, err := parseFlagsOnly(fs, args, "<run-id|name> [-f] [--tail N] [--stage s] [--grep re [-C N]] [--plain|--raw]", 1, 1)
-	if err != nil {
-		return err
-	}
-	filter := runlog.Filter{Plain: (*plain || !isTerminal(os.Stdout)) && !*raw, Stage: *stage, Tail: *tail, Context: *ctxLines}
-	if *grep != "" {
-		if filter.Grep, err = regexp.Compile(*grep); err != nil {
-			return cli.UsageError(fmt.Errorf("--grep: %w", err))
+// logsOpts is `logs`'s flags, and the --grep its Validate compiled.
+type logsOpts struct {
+	Follow  bool   `flag:"f" help:"keep printing output until the run finishes (raw, unfiltered)"`
+	Tail    int    `flag:"tail" value:"N" help:"print only the last N lines (0 for all)"`
+	Stage   string `flag:"stage" value:"s" help:"print only this stage's output, by name (test) or kind and name (\"step test\", \"build app\")"`
+	Grep    string `flag:"grep" value:"re" help:"print only lines matching this regular expression"`
+	Context int    `flag:"C" value:"N" help:"with --grep, lines of context around each match"`
+	Plain   bool   `flag:"plain" help:"strip colour codes and progress-bar redraws (the default when stdout isn't a terminal)"`
+	Raw     bool   `flag:"raw" help:"print the log exactly as recorded, overriding --plain and the non-terminal default"`
+
+	grep *regexp.Regexp
+}
+
+// Validate compiles --grep and refuses filters on a followed log.
+func (o *logsOpts) Validate(*invocation) error {
+	if o.Grep != "" {
+		var err error
+		if o.grep, err = regexp.Compile(o.Grep); err != nil {
+			return fmt.Errorf("--grep: %w", err)
 		}
 	}
-	if *follow && (filter.Stage != "" || filter.Grep != nil) {
-		return cli.UsageError(errors.New("-f can't be combined with --stage or --grep"))
+	if o.Follow && (o.Stage != "" || o.grep != nil) {
+		return errors.New("-f can't be combined with --stage or --grep")
 	}
-	st, err := openStore()
+	return nil
+}
+
+func cmdLogs(_ context.Context, inv *invocation, o *logsOpts) error {
+	filter := runlog.Filter{Plain: (o.Plain || !isTerminal(os.Stdout)) && !o.Raw, Stage: o.Stage, Tail: o.Tail, Context: o.Context, Grep: o.grep}
+	st, err := inv.store()
 	if err != nil {
 		return err
 	}
-	r, err := findRun(st, pos[0])
+	r, err := findRun(st, inv.Args[0])
 	if err != nil {
 		return err
 	}
@@ -285,7 +259,7 @@ func cmdLogs(args []string) error {
 	}
 	defer f.Close()
 
-	if !*follow {
+	if !o.Follow {
 		data, err := io.ReadAll(f)
 		if err != nil {
 			return err
@@ -294,12 +268,12 @@ func cmdLogs(args []string) error {
 		if err != nil {
 			return err
 		}
-		_, err = os.Stdout.Write(out)
+		_, err = inv.Stdout.Write(out)
 		return err
 	}
 
 	for {
-		if _, err := io.Copy(os.Stdout, f); err != nil {
+		if _, err := io.Copy(inv.Stdout, f); err != nil {
 			return err
 		}
 		if r.Status.Done() {
@@ -312,24 +286,19 @@ func cmdLogs(args []string) error {
 	}
 	// One last copy: the run may have written its final lines between the
 	// previous copy and being seen as done.
-	if _, err := io.Copy(os.Stdout, f); err != nil {
+	if _, err := io.Copy(inv.Stdout, f); err != nil {
 		return err
 	}
 	log.Printf("run %s %s", r.ID, r.Status)
 	return nil
 }
 
-func cmdCancel(args []string) error {
-	fs := flag.NewFlagSet("cancel", flag.ContinueOnError)
-	pos, err := parseFlagsOnly(fs, args, "<run-id|name>", 1, 1)
+func cmdCancel(_ context.Context, inv *invocation, _ *noOpts) error {
+	st, err := inv.store()
 	if err != nil {
 		return err
 	}
-	st, err := openStore()
-	if err != nil {
-		return err
-	}
-	r, err := findRun(st, pos[0])
+	r, err := findRun(st, inv.Args[0])
 	if err != nil {
 		return err
 	}
@@ -340,12 +309,8 @@ func cmdCancel(args []string) error {
 	return nil
 }
 
-func cmdUI(args []string) error {
-	fs := flag.NewFlagSet("ui", flag.ContinueOnError)
-	if _, err := parseFlagsOnly(fs, args, "", 0, 0); err != nil {
-		return err
-	}
-	st, err := openStore()
+func cmdUI(_ context.Context, inv *invocation, _ *noOpts) error {
+	st, err := inv.store()
 	if err != nil {
 		return err
 	}

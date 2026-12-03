@@ -2,8 +2,6 @@ package main
 
 import (
 	"errors"
-	"flag"
-	"fmt"
 	"log"
 	"os"
 
@@ -19,64 +17,19 @@ func appStart(args []string) int {
 	if !isTerminal(os.Stderr) {
 		log.SetFlags(0)
 	}
-	if len(args) == 0 {
-		// Bare `j-cicd` at a terminal is "show me my projects"; from a
-		// script it's a mistake worth a usage error, not a UI.
-		if isTerminal(os.Stdin) && isTerminal(os.Stdout) {
-			args = []string{"ui"}
-		} else {
-			printUsage()
-			return cli.ExitUsage
-		}
+	// Bare `j-cicd` at a terminal is "show me my projects"; from a
+	// script it's a mistake worth a usage error (the dispatcher's), not
+	// a UI.
+	if len(args) == 0 && isTerminal(os.Stdin) && isTerminal(os.Stdout) {
+		args = []string{"ui"}
 	}
 
-	var err error
-	switch args[0] {
-	case "ui":
-		err = cmdUI(args[1:])
-	case "run":
-		err = cmdRun(args[1:])
-	case "deploy":
-		err = cmdDeploy(args[1:])
-	case "check":
-		err = cmdCheck(args[1:])
-	case "merge":
-		err = cmdMerge(args[1:])
-	case "rollback":
-		err = cmdRollback(args[1:])
-	case "add":
-		err = cmdAdd(args[1:])
-	case "remove", "rm":
-		err = cmdRemove(args[1:])
-	case "list", "ls":
-		err = cmdList(args[1:])
-	case "history":
-		err = cmdHistory(args[1:])
-	case "logs":
-		err = cmdLogs(args[1:])
-	case "cancel":
-		err = cmdCancel(args[1:])
-	case "init":
-		err = cmdInit(args[1:])
-	case "guide":
-		err = cmdGuide(args[1:])
-	case "version":
-		fmt.Println("j-cicd", cli.Version(version))
-	case "help", "-h", "--help":
-		printUsage()
-	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", args[0])
-		printUsage()
-		return cli.ExitUsage
+	app, err := newApp(os.Stdout, os.Stderr)
+	if err == nil {
+		err = app.Dispatch(args)
 	}
-
-	if err != nil {
-		// -h on a subcommand already printed its usage.
-		if errors.Is(err, flag.ErrHelp) {
-			return cli.ExitOK
-		}
+	if err != nil && !errors.Is(err, cli.ErrShown) {
 		log.Printf("%v", err)
-		return cli.ExitCode(err)
 	}
-	return cli.ExitOK
+	return cli.ExitCode(err)
 }

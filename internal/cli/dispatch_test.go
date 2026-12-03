@@ -26,7 +26,7 @@ type mergeOpts struct {
 	pr     string
 }
 
-func (o *mergeOpts) Validate(c *Call) error {
+func (o *mergeOpts) Validate(c *dInv) error {
 	if o.Method != "merge" && o.Method != "squash" {
 		return errors.New("bad --method")
 	}

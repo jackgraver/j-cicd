@@ -92,14 +92,12 @@ func (inv *invocation) store() (*store.Store, error) {
 	if inv.st != nil {
 		return inv.st, nil
 	}
-	root, err := store.DefaultRoot()
+	st, err := openStore()
 	if err != nil {
 		return nil, err
 	}
-	if inv.st, err = store.Open(root); err != nil {
-		return nil, err
-	}
-	return inv.st, nil
+	inv.st = st
+	return st, nil
 }
 
 // machine reports whether stdout is for a program: --json or --brief.
@@ -113,7 +111,13 @@ func (inv *invocation) printJSON(v any) error { return json.NewEncoder(inv.Stdou
 // fail prints err as a --json error object (with --json or --brief) and
 // returns it, for failures before a run is recorded.
 func (inv *invocation) fail(err error, project string) error {
-	if err != nil && inv.machine() {
+	return inv.failIf(inv.machine(), err, project)
+}
+
+// failIf is fail for a caller that decides itself whether stdout wants
+// the JSON error (a plan prints JSON only for --json, not --brief).
+func (inv *invocation) failIf(asJSON bool, err error, project string) error {
+	if err != nil && asJSON {
 		_ = inv.printJSON(report.ErrorOf(err, cli.ExitCode(err), project))
 	}
 	return err
@@ -140,8 +144,8 @@ func (inv *invocation) outputMode() (echo, progress io.Writer) {
 // targetArgs is where a command's project comes from: the positional
 // (a registered name or a directory, "" for the current one) and
 // --config, with their defaults filled in.
-func (inv *invocation) targetArgs(dir string) runArgs {
-	parsed := runArgs{projectDir: dir, configPath: inv.config.Config}
+func (inv *invocation) targetArgs(dir string) targetArgs {
+	parsed := targetArgs{projectDir: dir, configPath: inv.config.Config}
 	parsed.defaultPaths()
 	return parsed
 }

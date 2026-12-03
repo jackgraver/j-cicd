@@ -114,7 +114,7 @@ func TestJSONSuccessHasNoFailureOrNext(t *testing.T) {
 	}
 }
 
-func TestHasJSONFlag(t *testing.T) {
+func TestHasBoolFlag(t *testing.T) {
 	for args, want := range map[string]bool{
 		"run --json": true, "run -json": true, "run --json=true": true, "run --json=1": true,
 		"run --json=TRUE": true, "run --json=t": true, "run --json=false": false,
@@ -122,8 +122,8 @@ func TestHasJSONFlag(t *testing.T) {
 		// The last one wins, as with the flag package.
 		"run --json=false --json --nope": true, "run --json --json=false": false, "run --jsonx": false, "run json": false,
 	} {
-		if got := hasJSONFlag(strings.Fields(args)); got != want {
-			t.Errorf("hasJSONFlag(%q) = %v, want %v", args, got, want)
+		if got := hasBoolFlag(strings.Fields(args), "json"); got != want {
+			t.Errorf("hasBoolFlag(%q, json) = %v, want %v", args, got, want)
 		}
 	}
 }

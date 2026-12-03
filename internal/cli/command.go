@@ -45,9 +45,9 @@ type Command[I any] struct {
 // tagged field's value is that flag's default (see BindFlags). run stays
 // typed: it gets *O, not an any to assert on.
 //
-// If *O has a Validate(*Call) error method, it runs after parsing and
-// before run, and an error from it is a usage error the dispatcher
-// reports like a bad flag.
+// If *O has a Validate(I) error method (see Validator), it runs after
+// parsing and before run, and an error from it is a usage error the
+// dispatcher reports like a bad flag.
 func NewCommand[I, O any](c Command[I], defaults O, run func(ctx context.Context, inv I, opts *O) error) *Command[I] {
 	c.newOpts = func() any {
 		o := defaults
@@ -59,9 +59,10 @@ func NewCommand[I, O any](c Command[I], defaults O, run func(ctx context.Context
 
 // Validator is implemented by options that need checking once parsed:
 // combinations of flags, the shape of a positional, anything a flag's
-// type can't say.
-type Validator interface {
-	Validate(call *Call) error
+// type can't say. It gets the whole invocation, shared flags included,
+// and may fill in untagged fields of the options from what it checked.
+type Validator[I any] interface {
+	Validate(inv I) error
 }
 
 // Call is what the dispatcher knows about one invocation. A binary's
