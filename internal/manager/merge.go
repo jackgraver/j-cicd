@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -350,22 +348,4 @@ func mergeOnGitHub(ctx context.Context, dir, remote string, prs PullRequests, pr
 	env.run.PR.MergeCommit = after.MergeCommitSHA()
 	env.log.Printf("merged PR #%d into %s as %s", pr.Number, pr.BaseRefName, short(after.MergeCommitSHA()))
 	return nil
-}
-
-// gitStream runs git in dir with its output sent to w (the run log), for a
-// command whose output is worth keeping, like a merge's conflicts.
-func gitStream(ctx context.Context, dir string, w io.Writer, args ...string) error {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	cmd.Stdout, cmd.Stderr = w, w
-	cmd.WaitDelay = 5 * time.Second
-	return cmd.Run()
-}
-
-// short is a commit's 12-character form, the one revisions use.
-func short(sha string) string {
-	if len(sha) > 12 {
-		return sha[:12]
-	}
-	return sha
 }

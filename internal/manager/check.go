@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"j-cicd/internal/config"
 	"j-cicd/internal/store"
 )
 
@@ -112,18 +111,4 @@ func prepareRef(ctx context.Context, snapDir, dir, configPath string, rel *relea
 		return nil, err
 	}
 	return &prepared{dir: buildDir, cfg: cfg, revision: rel.revision, cleanup: cleanup}, nil
-}
-
-// committedConfig loads the config as committed in a checkout whose project
-// directory is buildDir, unless it lives outside the project (--config
-// elsewhere), in which case configPath itself is loaded.
-func committedConfig(dir, configPath, buildDir, revision string) (*config.Config, error) {
-	if inside, err := filepath.Rel(dir, configPath); err == nil && inside != ".." && !strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
-		configPath = filepath.Join(buildDir, inside)
-	}
-	cfg, err := config.Load(configPath, revision)
-	if err != nil {
-		return nil, &ConfigError{Err: fmt.Errorf("at %s: %w", revision, err)}
-	}
-	return cfg, nil
 }
