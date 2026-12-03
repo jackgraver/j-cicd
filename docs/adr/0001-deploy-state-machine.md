@@ -137,7 +137,7 @@ deployed.
 | B3 | Build host Ctrl-C, `j-cicd cancel`, or a run timeout, **ssh** | `execx` SIGKILLs ssh's process group (`runner_unix.go`). The remote agent gets no signal (there's no pty, and SIGHUP is ignored anyway), so it **finishes the deploy** rather than rolling back. AGENT.md says "Interrupting a deploy (Ctrl-C on the build host, or the run's timeout) still rolls back". That is not true over ssh. | Cancellation is delivered explicitly: the transport sends `j-cicd-agent cancel <project> <request-id>` over a second connection. The agent SIGTERMs the journal's pid, which rolls back as SIGTERM does today. The build host then waits up to the agent's rollback budget for the Result. |
 | B4 | Build host Ctrl-C / cancel / timeout, **`deploy.local`** | `execx` SIGKILLs the process group of `sh -c "<command> deploy ..."`, **which includes the agent**. The agent dies with no rollback, so every row C3–C12 / F2–F7 can be reached by a routine Ctrl-C. This is the easiest crash in the table to trigger. | The local transport starts the agent in its own session, never SIGKILLs it, and cancels with SIGTERM, then waits as in B3. |
 | B5 | `j-cicd` itself is SIGKILLed or OOM-killed, or the build host reboots | The ssh child is orphaned and exits at its next write (EPIPE). The agent finishes on its own. The run is later marked `interrupted` (`store`). With `deploy.local`, a build-host reboot kills the agent, as in C/F. | The agent finishes on its own. The next `j-cicd` invocation can read `last` by request id. A local agent killed by the reboot is recovered at its next invocation. |
-| B6 | `deploy.timeout` on the build host is shorter than the agent's worst case | The agent's worst case is `timeout` (default 15m) plus a fresh rollback budget of the same size plus the `pre_swap` stop grace. Nothing checks this, so a short `deploy.timeout` produces B3 (ssh) or B4 (local) by design. | The handshake (see Protocol) reports the agent's budgets. Preflight fails when `deploy.timeout` can't cover them. |
+| B6 | `deploy.timeout` on the build host is shorter than the agent's worst case | The agent's worst case is `timeout` (default 15m) plus a fresh rollback budget of the same size plus the `pre_swap` stop grace. Nothing checks this, so a short `deploy.timeout` produces B3 (ssh) or B4 (local) by design. | The handshake (see Protocol) reports the agent's budgets. When `deploy.timeout` can't cover them, the build host waits for the agent's worst case plus a minute instead, and warns. A slow deploy is never cut off mid-way, and a hung one is still caught. |
 
 ### Storage failures
 
@@ -566,8 +566,10 @@ The build host runs it in the **preflight stage**, before any step, with a
 - Every deployed image's repository (or artifact name) must be one of the
   project's components, and the kind must match. Today a mismatch here is
   only found after the build and push.
-- `deploy.timeout` must cover the agent's worst case (2 × `timeout` plus
-  the `pre_swap` stop grace), otherwise preflight fails (B6).
+- `deploy.timeout` should cover the agent's worst case (2 × `timeout` plus
+  the `pre_swap` stop grace). If it doesn't, the build host raises its wait
+  to that worst case plus one minute and warns, rather than failing the run
+  (B6).
 - An open journal is a warning: "the last deploy was interrupted at
   `applying`; this deploy will first roll it back".
 
@@ -883,5 +885,3 @@ which is true of the file but not durable across power loss (S2, S3).
 3. **Is the `cancel` subcommand part of j-cicd-4 or a follow-up?** Without
    it, B3 stays as it is today (the agent finishes on its own), which is
    safe but doesn't match the documentation.
-4. **Should preflight's `hello` *fail* on a short `deploy.timeout` or only
-   warn?** This ADR says fail.
