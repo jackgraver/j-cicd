@@ -16,16 +16,25 @@ func (a *App[I]) Help() string {
 	}
 	fmt.Fprintf(&b, "Usage: %s <command> [arguments] [flags]\n", t.Program)
 
-	// One column width for every group, so the summaries line up.
+	// One column width for every group, so the summaries line up; a
+	// command too long for it gets its summary on the next line rather
+	// than pushing every other one across the screen.
 	width := 0
 	for _, c := range t.Commands {
-		width = max(width, len(commandColumn(c)))
+		if n := len(commandColumn(c)); n <= maxColumn {
+			width = max(width, n)
+		}
 	}
 	for _, g := range t.Groups {
 		var lines []string
 		for _, c := range t.Commands {
-			if c.Group == g {
-				lines = append(lines, fmt.Sprintf("  %-*s  %s", width, commandColumn(c), c.Summary))
+			if c.Group != g {
+				continue
+			}
+			if col := commandColumn(c); len(col) > width {
+				lines = append(lines, "  "+col, fmt.Sprintf("  %-*s  %s", width, "", c.Summary))
+			} else {
+				lines = append(lines, fmt.Sprintf("  %-*s  %s", width, col, c.Summary))
 			}
 		}
 		if len(lines) > 0 {
@@ -38,6 +47,9 @@ func (a *App[I]) Help() string {
 	fmt.Fprintf(&b, "\nRun \"%s <command> -h\" (or \"%s help <command>\") for a command's flags.\n", t.Program, t.Program)
 	return b.String()
 }
+
+// maxColumn is the widest the command column of the program's help gets.
+const maxColumn = 28
 
 // commandColumn is a command as the program's help lists it: its names
 // and positionals, "remove, rm <name>".

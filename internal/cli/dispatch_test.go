@@ -231,3 +231,15 @@ func TestEditDistance(t *testing.T) {
 		}
 	}
 }
+
+func TestHelpWrapsAnOverlongCommand(t *testing.T) {
+	ta := newTestApp(t)
+	ta.app.Table.Commands[1].Args = "<pr> <a-very-long-positional-synopsis>..."
+	h := ta.app.Help()
+	if !strings.Contains(h, "  run [dir]  run it\n") {
+		t.Errorf("the short commands should keep a narrow column:\n%s", h)
+	}
+	if !strings.Contains(h, "  merge <pr> <a-very-long-positional-synopsis>...\n             merge a PR\n") {
+		t.Errorf("the long one should wrap its summary:\n%s", h)
+	}
+}

@@ -22,7 +22,8 @@ type Command[I any] struct {
 	// Summary is one line for the command list and the top of its help.
 	Summary string
 	// Args is the positional synopsis ("[name|dir] <pr>"), and MinArgs
-	// and MaxArgs bound how many positionals it accepts.
+	// and MaxArgs bound how many positionals it accepts (MaxArgs
+	// Unlimited for no bound).
 	Args             string
 	MinArgs, MaxArgs int
 	// Shared says which of the binary's common flags the command takes,
@@ -83,6 +84,9 @@ type Call struct {
 // IsSet reports whether the flag named name (its canonical name, the
 // first in its tag) was given, as opposed to left at its default.
 func (c *Call) IsSet(name string) bool { return c.set[name] }
+
+// Unlimited is MaxArgs for a command taking any number of positionals.
+const Unlimited = int(^uint(0) >> 1)
 
 // names is the command's name followed by its aliases.
 func (c *Command[I]) names() []string { return append([]string{c.Name}, c.Aliases...) }

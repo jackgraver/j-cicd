@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"j-cicd/internal/agent"
 	"j-cicd/internal/cli"
 )
 
@@ -46,6 +50,9 @@ projects:
 		{"status", []string{"status", "--config", cfgPath}, cli.ExitOK},
 		{"status flag after project", []string{"status", "st", "--config", cfgPath}, cli.ExitOK},
 		{"status unknown project", []string{"status", "nope", "--config", cfgPath}, cli.ExitUsage},
+		{"status two projects", []string{"status", "st", "st", "--config", cfgPath}, cli.ExitUsage},
+		{"help", []string{"help"}, cli.ExitOK},
+		{"version extra", []string{"version", "x"}, cli.ExitUsage},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,12 +65,69 @@ projects:
 
 func TestConfigFromEnvironment(t *testing.T) {
 	t.Setenv(configEnv, "/from/env.yaml")
-	_, path, err := parseArgs("status", "", nil)
-	if err != nil || path != "/from/env.yaml" {
-		t.Errorf("path = %q, err = %v, want the env override", path, err)
+	if inv := parse(t, "status"); inv.configPath() != "/from/env.yaml" {
+		t.Errorf("path = %q, want the env override", inv.configPath())
 	}
-	_, path, _ = parseArgs("status", "", []string{"--config", "/flag.yaml"})
-	if path != "/flag.yaml" {
-		t.Errorf("path = %q, want --config to win over the env", path)
+	if inv := parse(t, "status", "--config", "/flag.yaml"); inv.configPath() != "/flag.yaml" {
+		t.Errorf("path = %q, want --config to win over the env", inv.configPath())
+	}
+	t.Setenv(configEnv, "")
+	if inv := parse(t, "status"); inv.configPath() != agent.DefaultConfigFile {
+		t.Errorf("path = %q, want the default", inv.configPath())
+	}
+}
+
+// parse parses an agent command line the way appStart does, without
+// running it.
+func parse(t *testing.T, args ...string) *invocation {
+	t.Helper()
+	app, err := newApp(io.Discard, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, inv, _, err := app.Parse(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inv
+}
+
+// Every command's flags bind (an unsupported option type fails here, not
+// on the VPS), and every flag is in its -h, which goes to stdout.
+func TestEveryCommandBindsItsFlags(t *testing.T) {
+	var out bytes.Buffer
+	app, err := newApp(&out, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range app.Table.Commands {
+		flags, err := app.Flags(c)
+		if err != nil {
+			t.Errorf("%s: %v", c.Name, err)
+			continue
+		}
+		out.Reset()
+		if err := app.Dispatch([]string{c.Name, "-h"}); err != nil {
+			t.Errorf("%s -h: %v", c.Name, err)
+		}
+		for _, f := range flags {
+			if !strings.Contains(out.String(), f.Synopsis()) {
+				t.Errorf("%s -h doesn't list %s:\n%s", c.Name, f.Synopsis(), out.String())
+			}
+		}
+	}
+	out.Reset()
+	if err := app.Dispatch([]string{"help"}); err != nil || !strings.Contains(out.String(), "Deploy:\n  deploy <project>") {
+		t.Errorf("help: %v\n%s", err, out.String())
+	}
+}
+
+func TestUnknownCommandSuggests(t *testing.T) {
+	app, err := newApp(io.Discard, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Dispatch([]string{"stauts"}); cli.ExitCode(err) != cli.ExitUsage || !strings.Contains(err.Error(), `did you mean "status"?`) {
+		t.Errorf("err = %v", err)
 	}
 }

@@ -494,8 +494,10 @@ builds without pushing.
     `guide`, `jsonout.go` reads `--json` out of arguments that didn't parse
     (the objects themselves are `internal/report`).
 - `cmd/j-cicd-agent/` — `package main` for the VPS agent, same
-  `main.go`/`app.go`/`commands.go` split and the same "only `app.go` exits"
-  rule (so the deploy lock is always released).
+  `main.go`/`app.go`/`commands.go` split, the same "only `app.go` exits"
+  rule (so the deploy lock is always released) and the same kind of command
+  table (`table.go`: its commands, the shared `--config` and the
+  invocation that resolves it against `$J_CICD_AGENT_CONFIG`).
 - `internal/cli/` — what both binaries share at the command boundary,
   generic over each binary's invocation type: the command table
   (`command.go`: `Command`, `NewCommand`, `Table` — an ordered slice plus
