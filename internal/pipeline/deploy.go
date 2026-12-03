@@ -100,11 +100,16 @@ func (p *Pipeline) runDeploy(ctx context.Context, cfg *config.Config, refs []str
 	})
 }
 
+// notSent is a request that never reached the agent.
+type notSent struct{ error }
+
 // AgentError is a deploy or rollback the agent didn't complete. Result is
 // the agent's answer, nil if none arrived: then nobody knows how the
 // operation ended (a dropped connection, an agent that crashed).
 type AgentError struct {
-	Result *protocol.Result
+	// Operation is what was asked: a deploy or a rollback.
+	Operation protocol.Operation
+	Result    *protocol.Result
 	// Err is how the call itself failed, if it did.
 	Err error
 }
@@ -146,15 +151,19 @@ func outcomeText(o protocol.Outcome) string {
 // run's result. Anything but a successful outcome is an *AgentError.
 func (p *Pipeline) request(ctx context.Context, cfg *config.Config, req *protocol.Request, open protocol.Opener) error {
 	out, callErr := p.sendRequest(ctx, cfg, req, open)
+	var ns notSent
+	if errors.As(callErr, &ns) {
+		return ns.error
+	}
 	res, err := protocol.ParseResult(out)
 	if err != nil {
 		if callErr == nil {
 			callErr = err
 		}
-		return &AgentError{Err: callErr}
+		return &AgentError{Operation: req.Operation, Err: callErr}
 	}
 	if res.RequestID != req.RequestID {
-		return &AgentError{Err: fmt.Errorf("the agent answered request %q, not %q", res.RequestID, req.RequestID)}
+		return &AgentError{Operation: req.Operation, Err: fmt.Errorf("the agent answered request %q, not %q", res.RequestID, req.RequestID)}
 	}
 	p.res.Agent = res
 	p.opts.Logger.Printf("[%s] agent: %s (phase %s, %.1fs)", req.Operation, res.Outcome, orDash(string(res.PhaseReached)), res.DurationSeconds)
@@ -166,7 +175,7 @@ func (p *Pipeline) request(ctx context.Context, cfg *config.Config, req *protoco
 	if res.Outcome.Succeeded() {
 		return nil
 	}
-	return &AgentError{Result: res, Err: callErr}
+	return &AgentError{Operation: req.Operation, Result: res, Err: callErr}
 }
 
 func label(r *protocol.Release) string {
@@ -214,7 +223,10 @@ func (p *Pipeline) requestID() string {
 // stdout.
 func (p *Pipeline) sendRequest(ctx context.Context, cfg *config.Config, req *protocol.Request, open protocol.Opener) ([]byte, error) {
 	if err := req.Validate(); err != nil {
-		return nil, fmt.Errorf("building the request: %w", err)
+		return nil, notSent{fmt.Errorf("building the request: %w", err)}
+	}
+	if _, err := p.transport(cfg.Deploy); err != nil {
+		return nil, notSent{err}
 	}
 	pr, pw := io.Pipe()
 	go func() { pw.CloseWithError(protocol.WriteBundle(pw, req, open)) }()
@@ -292,6 +304,10 @@ func (p *Pipeline) callAgent(ctx context.Context, cfg *config.Config, tag, shown
 	}
 	return out, err
 }
+
+// AgentResult is the agent's answer to the last deploy or rollback, nil if
+// none arrived.
+func (p *Pipeline) AgentResult() *protocol.Result { return p.res.Agent }
 
 // Rollback asks the agent on the deploy host to revert the project's last
 // deploy, over the same ssh path as a deploy. The agent decides what that

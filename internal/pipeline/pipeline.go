@@ -239,6 +239,12 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 		p.stage(KindDeploy, target)
 		p.say("deploying to %s", target)
 		if err := p.runDeploy(ctx, cfg, deployRefs); err != nil {
+			// The new release passed and runs, though the agent couldn't
+			// record it: it is deployed, and what a rollback would undo.
+			var ae *AgentError
+			if errors.As(err, &ae) && ae.Result != nil && ae.Result.Outcome == protocol.OutcomeUncommitted {
+				p.res.Deployed = true
+			}
 			return stageErr(KindDeploy, target, err, "deploy to %s failed: %v", target, err)
 		}
 		p.res.Deployed = true

@@ -84,6 +84,9 @@ type Run struct {
 	// fields a program can read; Error is the same thing as one sentence.
 	Stages  []RunStage  `json:"stages,omitempty"`
 	Failure *RunFailure `json:"failure,omitempty"`
+	// Agent is how the deploy host's agent says the run's deploy or
+	// rollback ended, nil if the run didn't reach it or no answer came.
+	Agent *RunAgent `json:"agent,omitempty"`
 	// PR is the pull request a merge run tested and merged.
 	PR         *RunPR    `json:"pr,omitempty"`
 	Status     Status    `json:"status"`
@@ -117,6 +120,60 @@ const (
 	FailureCancelled = "cancelled"
 	FailureRun       = "run" // anything else that stopped the run before or outside a stage
 )
+
+// Failure kinds of a deploy (or rollback) that the agent ended without
+// success, from the outcome in its answer. They say what is live now.
+const (
+	// FailureDeployAborted: the agent stopped before changing anything.
+	FailureDeployAborted = "deploy-aborted"
+	// FailureDeployRolledBack: the new release failed and the previous one
+	// is running again.
+	FailureDeployRolledBack = "deploy-rolled-back"
+	// FailureRollbackFailed: the new release failed and the agent couldn't
+	// put the previous one back (or there was none): production needs a
+	// human.
+	FailureRollbackFailed = "rollback-failed"
+	// FailureDeployUncommitted: the new release passed and is running, but
+	// the agent couldn't record it.
+	FailureDeployUncommitted = "deploy-uncommitted"
+	// FailureDeployOutcomeUnknown: no answer came from the agent (the
+	// connection dropped, the agent died), so nobody knows how it ended.
+	FailureDeployOutcomeUnknown = "deploy-outcome-unknown"
+)
+
+// RunAgent is the agent's answer to a run's deploy or rollback.
+type RunAgent struct {
+	// Host is where the agent ran (the ssh destination, or "local") and
+	// Project the project in its config.
+	Host    string `json:"host"`
+	Project string `json:"project"`
+	// Outcome is committed, nothing_to_do, aborted, rolled_back,
+	// failed_in_place, rollback_failed, uncommitted or refused, or unknown
+	// when no answer came.
+	Outcome      string `json:"outcome"`
+	PhaseReached string `json:"phase_reached,omitempty"`
+	FailedPhase  string `json:"failed_phase,omitempty"`
+	Error        string `json:"error,omitempty"`
+	// Components are what the operation concerned: each one's release
+	// before, the one it moved to, and what runs now.
+	Components []RunComponent `json:"components,omitempty"`
+}
+
+// RunComponent is one compose service, file or compose file of a deploy.
+type RunComponent struct {
+	Name    string      `json:"name"`
+	Changed bool        `json:"changed"`
+	From    *RunRelease `json:"from,omitempty"`
+	To      *RunRelease `json:"to,omitempty"`
+	Running *RunRelease `json:"running,omitempty"`
+}
+
+// RunRelease is one release of a component: its content ref (digest or
+// hash) and the tag (commit) it was deployed as.
+type RunRelease struct {
+	Ref string `json:"ref"`
+	Tag string `json:"tag,omitempty"`
+}
 
 // RunFailure is why a run did not succeed.
 type RunFailure struct {

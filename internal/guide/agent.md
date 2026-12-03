@@ -195,6 +195,37 @@ More output, only if the tail isn't enough:
 - The agent rolls a failed deploy back by itself (on the VPS, or locally for
   `deploy.local`); verify failures never trigger a rollback.
 
+### How the agent says a deploy ended
+
+The agent answers every deploy and rollback with a result, recorded in the
+run as `agent` (`host`, `project`, `outcome`, `phase_reached`,
+`failed_phase`, `error`, and per `components` the release it was `from`,
+moved `to` and is `running` now). When it didn't succeed, `failure.kind`
+says what is live, and so what to do:
+
+- `deploy-aborted`: stopped before changing anything; the old release runs.
+  Fix what `error` names and deploy again.
+- `deploy-rolled-back`: the new release failed its health check and the
+  previous one is running again. Production is fine; find out why the new
+  one failed (`failure.tail`).
+- `rollback-failed`: the new release failed and the previous one couldn't be
+  put back, or there was none (a first deploy). **Production needs a
+  human**: check what runs (`next` has `ssh <host> j-cicd-agent status
+  <project>`), then `j-cicd rollback <name>` retries the revert once.
+- `deploy-uncommitted`: the new release passed and is running
+  (`deployed: true`), but the agent couldn't record it (disk full?). Fix
+  the agent host; its next invocation records it.
+- `deploy-outcome-unknown`: no answer came (the connection dropped, the
+  agent died). The deploy may have finished either way: ask the agent with
+  the status command in `next` before doing anything else.
+
+A deploying run first asks the agent `hello` in its `preflight` stage. A
+`preflight` failure saying `agent on <host> speaks protocol N, this j-cicd
+speaks 2: upgrade j-cicd-agent on <host>` means the two binaries are out of
+step: upgrade the agent (or j-cicd), nothing was built or changed.
+Cancelling a deploying run (`j-cicd cancel`, Ctrl-C, a timeout) asks the
+agent to stop, and it rolls back before the run ends.
+
 ## Rollback
 
 `j-cicd rollback <name>` reverts the last deploy: images or files, never the
