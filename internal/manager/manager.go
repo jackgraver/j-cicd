@@ -18,6 +18,7 @@ import (
 
 	"j-cicd/internal/config"
 	"j-cicd/internal/detect"
+	"j-cicd/internal/execx"
 	"j-cicd/internal/pipeline"
 	"j-cicd/internal/runlog"
 	"j-cicd/internal/store"
@@ -58,7 +59,7 @@ type Options struct {
 	Progress io.Writer
 	// Runner overrides how commands execute; nil means real processes.
 	// Tests substitute a fake here.
-	Runner pipeline.CommandRunner
+	Runner execx.CommandRunner
 	// GitHub overrides how Merge reads and merges pull requests; nil means
 	// gh, for the repository the project's remote points at.
 	GitHub PullRequests
@@ -376,11 +377,11 @@ func tailLinesOf(t *tailWriter) []string {
 // runnerFor is opts.Runner, else real processes writing to out. One
 // writer for both streams keeps stdout and stderr in the order they were
 // written.
-func runnerFor(opts Options, out io.Writer, env ...string) pipeline.CommandRunner {
+func runnerFor(opts Options, out io.Writer, env ...string) execx.CommandRunner {
 	if opts.Runner != nil {
 		return opts.Runner
 	}
-	return pipeline.ExecRunner{Stdout: out, Stderr: out, Env: env}
+	return execx.ExecRunner{Stdout: out, Stderr: out, Env: env}
 }
 
 // stepEnv is what every step and docker command gets on top of j-cicd's

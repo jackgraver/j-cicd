@@ -1,4 +1,8 @@
-package pipeline
+// Package execx runs external commands: the CommandRunner seam that the
+// pipeline and the VPS agent reach the outside world through, and its
+// real implementation, which kills a command's whole process group when
+// its context is cancelled.
+package execx
 
 import (
 	"context"
@@ -7,8 +11,8 @@ import (
 	"os/exec"
 )
 
-// CommandRunner executes one external command. The pipeline reaches the
-// outside world only through this interface, which is what keeps step
+// CommandRunner executes one external command. The pipeline and the agent
+// reach the outside world only through this interface, which is what keeps step
 // ordering, stop-at-first-failure and --no-push handling testable without
 // a real shell or a live docker daemon.
 type CommandRunner interface {

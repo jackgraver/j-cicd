@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"j-cicd/internal/config"
+	"j-cicd/internal/execx"
 )
 
 // deployRefs returns what the deploy stage sends the agent: each deployed
@@ -87,7 +88,7 @@ func (p *Pipeline) runDeploy(ctx context.Context, cfg *config.Config, refs []str
 // built from. The agent verifies every file against its hash before it
 // installs anything.
 func (p *Pipeline) deployArtifacts(ctx context.Context, cfg *config.Config) error {
-	in, ok := p.runner.(InputRunner)
+	in, ok := p.runner.(execx.InputRunner)
 	if !ok {
 		return errors.New("this runner can't send artifacts (it has no stdin support)")
 	}

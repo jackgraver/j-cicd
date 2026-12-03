@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"j-cicd/internal/config"
+	"j-cicd/internal/execx"
 )
 
 // DefaultTimeout bounds a single step or docker command when the project's
@@ -45,9 +46,9 @@ type Options struct {
 	// artifacts or deploy. It is what `j-cicd check` uses to ask "would the
 	// steps pass?" without publishing or deploying anything.
 	StepsOnly bool
-	// Runner executes the individual commands. Nil means ExecRunner —
+	// Runner executes the individual commands. Nil means execx.ExecRunner —
 	// tests substitute a fake here.
-	Runner CommandRunner
+	Runner execx.CommandRunner
 	// Logger receives progress output. Nil means the standard logger.
 	Logger *log.Logger
 	// HTTPClient makes the post-deploy verify requests. Nil means a client
@@ -79,7 +80,7 @@ type Pipeline struct {
 	revision    string
 	deployDirty bool
 	stepsOnly   bool
-	runner      CommandRunner
+	runner      execx.CommandRunner
 	log         *log.Logger
 	progress    io.Writer
 	onStage     func(kind, name string)
@@ -117,7 +118,7 @@ func New(projectDir string, opts Options) *Pipeline {
 		inspectDocker: inspectDockerHost,
 	}
 	if p.runner == nil {
-		p.runner = ExecRunner{}
+		p.runner = execx.ExecRunner{}
 	}
 	if p.log == nil {
 		p.log = log.Default()

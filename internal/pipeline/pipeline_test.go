@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"j-cicd/internal/config"
+	"j-cicd/internal/execx"
 )
 
 // fakeRunner records the commands it is asked to run instead of running
@@ -67,7 +68,7 @@ func (f *fakeRunner) Output(ctx context.Context, dir, name string, args ...strin
 	return nil, f.Run(ctx, dir, name, args...)
 }
 
-func testPipeline(projectDir string, runner CommandRunner, push bool) *Pipeline {
+func testPipeline(projectDir string, runner execx.CommandRunner, push bool) *Pipeline {
 	return New(projectDir, Options{
 		Push:   push,
 		Runner: runner,
