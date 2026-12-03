@@ -72,7 +72,7 @@ func TestHelpGoesToStdoutAndExitsZero(t *testing.T) {
 func TestUsageErrorsExitTwoWithNothingOnStdout(t *testing.T) {
 	for _, args := range [][]string{
 		{"build", "--nope"}, {"build", "a", "b"}, {"run"}, {"logs"}, {"remove"}, {"list", "extra"},
-		{"list", "-o", "json", "--nope"}, {"history", "--last", "-n", "2"}, {"version", "x"},
+		{"list", "-o", "json", "--nope"}, {"history", "--last"}, {"version", "x"},
 		{"rnu"}, {},
 	} {
 		out, _, err := dispatch(t, args...)

@@ -159,24 +159,15 @@ func cmdList(_ context.Context, inv *invocation, o *listOpts) error {
 
 // historyOpts is `history`'s flags.
 type historyOpts struct {
-	Limit  int    `flag:"n,limit" value:"count" help:"show at most this many runs (0 for all)"`
-	Last   bool   `flag:"last" help:"show only the most recent run (same as -n 1)"`
+	Limit  int    `flag:"n" value:"count" help:"show at most this many runs (0 for all)"`
 	Checks bool   `flag:"checks" help:"include check runs, which are left out by default so the latest run is the latest release"`
 	Output string `flag:"o" value:"text|json" help:"print a table (text) or the runs as a JSON array, newest first (json), on stdout"`
 }
 
-// Validate turns --last into -n 1, refusing it next to -n, and checks -o.
-func (o *historyOpts) Validate(inv *invocation) error {
-	if _, err := dataJSON(o.Output); err != nil {
-		return err
-	}
-	if o.Last {
-		if inv.IsSet("n") {
-			return errors.New("--last can't be combined with -n or --limit")
-		}
-		o.Limit = 1
-	}
-	return nil
+// Validate checks -o.
+func (o *historyOpts) Validate(*invocation) error {
+	_, err := dataJSON(o.Output)
+	return err
 }
 
 func cmdHistory(_ context.Context, inv *invocation, o *historyOpts) error {
@@ -245,8 +236,7 @@ type logsOpts struct {
 	Stage   string `flag:"stage" value:"s" help:"print only this stage's output, by name (test) or kind and name (\"step test\", \"build app\")"`
 	Grep    string `flag:"grep" value:"re" help:"print only lines matching this regular expression"`
 	Context int    `flag:"C" value:"N" help:"with --grep, lines of context around each match"`
-	Plain   bool   `flag:"plain" help:"strip colour codes and progress-bar redraws (the default when stdout isn't a terminal)"`
-	Raw     bool   `flag:"raw" help:"print the log exactly as recorded, overriding --plain and the non-terminal default"`
+	Raw     bool   `flag:"raw" help:"print the log exactly as recorded; otherwise colour codes and progress-bar redraws are stripped when stdout isn't a terminal"`
 
 	grep *regexp.Regexp
 }
@@ -266,7 +256,7 @@ func (o *logsOpts) Validate(*invocation) error {
 }
 
 func cmdLogs(_ context.Context, inv *invocation, o *logsOpts) error {
-	filter := runlog.Filter{Plain: (o.Plain || !isTerminal(os.Stdout)) && !o.Raw, Stage: o.Stage, Tail: o.Tail, Context: o.Context, Grep: o.grep}
+	filter := runlog.Filter{Plain: !isTerminal(os.Stdout) && !o.Raw, Stage: o.Stage, Tail: o.Tail, Context: o.Context, Grep: o.grep}
 	st, err := inv.store()
 	if err != nil {
 		return err

@@ -20,7 +20,7 @@ suggests the nearest one.
 - To only check a branch: `j-cicd check <name> --ref <branch> -o brief`.
 - `-o brief` prints one line on success (`ok <name> <rev> deployed verified
   43s`) and only the failure object on failure. Read `failure.tail` first.
-- Failures, `logs`, `history --last`: see "When a run fails". Undo: `rollback`.
+- Failures, `logs`, `history -n 1`: see "When a run fails". Undo: `rollback`.
 - Never build images by hand or ssh to the VPS to deploy, and never pull or
   merge the local checkout to deploy: a release builds the remote's branch.
 
@@ -186,7 +186,7 @@ the PR merged, so fix forward or `rollback`.
   `{"status":"error","error_kind":"usage|config|not_found|busy|refused|internal",
   "error":...,"exit_code":N}`.
 - `history -o json` has the same `failure` and `stages` for earlier runs;
-  `history <name> --last` (or `--limit N`) keeps it to the latest. `check`
+  `history <name> -n 1` keeps it to the latest. `check`
   runs are left out of `history`, `list`, the dashboard and `logs <name>` so
   the latest run is the latest release; `history --checks` includes them and
   `logs <run-id>` reads one. `merge` runs are in `history`, but likewise not

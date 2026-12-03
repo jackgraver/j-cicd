@@ -15,7 +15,7 @@ var guideMustMention = []string{
 	"build", "rollback", "add", "remove", "list", "history", "logs", "cancel",
 	"init", "ui", "version", "guide",
 	"--plan", "-o", "--push", "-v", "-q", "--tail",
-	"--stage", "--grep", "--raw", "--commit", "--short", "--ref", "--last", "--limit", "--checks", "deploy", "check", "merge", "--method", "--deploy",
+	"--stage", "--grep", "--raw", "--commit", "--short", "--ref", "-n", "--checks", "deploy", "check", "merge", "--method", "--deploy",
 }
 
 // mentioned reports whether the guide names w as a command or flag: as a

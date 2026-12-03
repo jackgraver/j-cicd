@@ -49,7 +49,7 @@ func TestGuideShort(t *testing.T) {
 	}
 }
 
-func TestHistoryLastAndLimit(t *testing.T) {
+func TestHistoryLimit(t *testing.T) {
 	st, err := openStore()
 	if err != nil {
 		t.Fatal(err)
@@ -74,11 +74,11 @@ func TestHistoryLastAndLimit(t *testing.T) {
 		}
 		return len(runs)
 	}
-	if n := count("--last"); n != 1 {
-		t.Errorf("--last gave %d runs", n)
+	if n := count("-n", "1"); n != 1 {
+		t.Errorf("-n 1 gave %d runs", n)
 	}
-	if n := count("--limit", "2"); n != 2 {
-		t.Errorf("--limit 2 gave %d runs", n)
+	if n := count("-n", "2"); n != 2 {
+		t.Errorf("-n 2 gave %d runs", n)
 	}
 	if n := count(); n != 3 {
 		t.Errorf("default gave %d runs", n)
