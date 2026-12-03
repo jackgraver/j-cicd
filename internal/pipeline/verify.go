@@ -23,9 +23,6 @@ type VerifyResult struct {
 	Duration time.Duration
 }
 
-// Verified returns the checks the last Run passed.
-func (p *Pipeline) Verified() []VerifyResult { return p.verified }
-
 func plural(n int, noun string) string {
 	if n == 1 {
 		return "1 " + noun
@@ -44,21 +41,21 @@ func expandRevision(s, revision string) string {
 func (p *Pipeline) verify(ctx context.Context, cfg *config.Config) error {
 	for i := range cfg.Deploy.Verify {
 		v := &cfg.Deploy.Verify[i]
-		target := expandRevision(v.URL, p.revision)
+		target := expandRevision(v.URL, p.opts.Revision)
 		// Each check is a stage of its own, named by the URL it asks, so a
 		// failure and its log marker say which check it was.
 		p.stage(KindVerify, target)
 		p.say("verifying %s", target)
 		started := time.Now()
-		p.note("[verify] GET %s (expect status %d%s)", target, v.ExpectStatus, expectation(v, p.revision))
+		p.note("[verify] GET %s (expect status %d%s)", target, v.ExpectStatus, expectation(v, p.opts.Revision))
 		attempts, err := p.verifyOne(ctx, v, target)
 		if err != nil {
 			p.note("[verify] %v", err)
 			return fmt.Errorf("verify %s failed: %w", target, err)
 		}
 		took := time.Since(started)
-		p.verified = append(p.verified, VerifyResult{URL: target, Attempts: attempts, Duration: took})
-		p.log.Printf("[verify] %s is serving revision %s (%s, %s)", target, p.revision, plural(attempts, "attempt"), took.Round(time.Millisecond))
+		p.res.Verified = append(p.res.Verified, VerifyResult{URL: target, Attempts: attempts, Duration: took})
+		p.opts.Logger.Printf("[verify] %s is serving revision %s (%s, %s)", target, p.opts.Revision, plural(attempts, "attempt"), took.Round(time.Millisecond))
 		p.say("verified %s (%s, %s)", target, plural(attempts, "attempt"), took.Round(100*time.Millisecond))
 	}
 	return nil
@@ -74,9 +71,9 @@ func expectation(v *config.Verify, revision string) string {
 // note logs one line, and also gives it to the Detail writer (as a bare
 // line, without the log's timestamp) if there is one.
 func (p *Pipeline) note(format string, args ...any) {
-	p.log.Printf(format, args...)
-	if p.detail != nil {
-		fmt.Fprintf(p.detail, format+"\n", args...)
+	p.opts.Logger.Printf(format, args...)
+	if p.opts.Detail != nil {
+		fmt.Fprintf(p.opts.Detail, format+"\n", args...)
 	}
 }
 
@@ -95,14 +92,14 @@ func (p *Pipeline) verifyOne(ctx context.Context, v *config.Verify, target strin
 			return attempt, nil
 		}
 		last = detail
-		if !time.Now().Add(p.verifyEvery).Before(deadline) {
+		if !time.Now().Add(p.opts.VerifyInterval).Before(deadline) {
 			return attempt, fmt.Errorf("still not serving this release after %d attempt(s) over %s: %s", attempt, retryFor, last)
 		}
 		p.note("[verify] attempt %d: %s; retrying", attempt, last)
 		select {
 		case <-ctx.Done():
 			return attempt, ctx.Err()
-		case <-time.After(p.verifyEvery):
+		case <-time.After(p.opts.VerifyInterval):
 		}
 	}
 }
@@ -130,7 +127,7 @@ func (p *Pipeline) checkOnce(ctx context.Context, v *config.Verify, target strin
 	}
 	req.Header.Set("Cache-Control", "no-cache")
 	req.Header.Set("Pragma", "no-cache")
-	resp, derr := p.httpClient.Do(req)
+	resp, derr := p.opts.HTTPClient.Do(req)
 	if derr != nil {
 		if ctx.Err() != nil {
 			return false, "", ctx.Err()
@@ -143,7 +140,7 @@ func (p *Pipeline) checkOnce(ctx context.Context, v *config.Verify, target strin
 	if resp.StatusCode != v.ExpectStatus {
 		return false, fmt.Sprintf("got status %d, want %d", resp.StatusCode, v.ExpectStatus), nil
 	}
-	if want := expandRevision(v.ExpectBodyContains, p.revision); want != "" && !strings.Contains(string(body), want) {
+	if want := expandRevision(v.ExpectBodyContains, p.opts.Revision); want != "" && !strings.Contains(string(body), want) {
 		return false, fmt.Sprintf("body doesn't contain %q (got %q)", want, snippet(body)), nil
 	}
 	return true, "", nil

@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"j-cicd/internal/config"
-	"j-cicd/internal/detect"
 	"j-cicd/internal/pipeline"
 	"j-cicd/internal/store"
 )
@@ -152,31 +151,24 @@ func (p *Plan) Summary() string {
 // run fail are in Plan.Problems rather than an error; the error is for a
 // config that doesn't load at all (a *ConfigError).
 func MakePlan(ctx context.Context, st *store.Store, t Target, opts Options) (*Plan, error) {
-	dir, configPath, err := absPaths(t)
+	src, err := resolveBuild(ctx, t, opts.Commit)
 	if err != nil {
 		return nil, err
 	}
-	revision, _ := detect.GitRevision(dir)
-	plan := &Plan{Project: t.Name, Dir: dir, Revision: revision}
-
-	cfg, err := config.Load(configPath, revision)
-	if err != nil {
-		return nil, &ConfigError{Err: err}
+	if src.cfgErr != nil {
+		return nil, &ConfigError{Err: src.cfgErr}
 	}
+	dir, rel := src.dir, src.rel
+	plan := &Plan{Project: t.Name, Dir: dir, Revision: src.revision}
 	if active, busy, _ := Busy(st, t.Name); busy {
 		plan.Busy = active.ID
 	}
-
-	var rel *release
-	if cfg.Branch != "" {
-		if rel, err = resolveRelease(ctx, dir, cfg.Branch, cfg.Remote, opts.Commit); err != nil {
-			plan.Problems = append(plan.Problems, err.Error())
-			return plan, nil
-		}
-		plan.Branch, plan.Remote, plan.Revision = rel.branch, rel.remote, rel.revision
-	} else if opts.Commit != "" {
-		plan.Problems = append(plan.Problems, "--commit needs branch: in the config, so there is a release history to take the commit from")
+	if src.relErr != nil {
+		plan.Problems = append(plan.Problems, src.relErr.Error())
 		return plan, nil
+	}
+	if rel != nil {
+		plan.Branch, plan.Remote = rel.branch, rel.remote
 	}
 	plan.Dirty = rel == nil && strings.HasSuffix(plan.Revision, "-dirty")
 	if s, ok := releaseSync(ctx, dir, rel); ok {
@@ -193,7 +185,7 @@ func MakePlan(ctx context.Context, st *store.Store, t Target, opts Options) (*Pl
 
 	env := &runEnv{out: io.Discard, log: log.New(io.Discard, "", 0), run: &store.Run{}}
 	snapDir := filepath.Join(st.Root(), "plans", fmt.Sprintf("%s-%d", t.Name, os.Getpid()))
-	prep, err := prepare(ctx, snapDir, dir, configPath, plan.Revision, rel, env)
+	prep, err := prepare(ctx, src, snapDir, env)
 	if err != nil {
 		return nil, err
 	}

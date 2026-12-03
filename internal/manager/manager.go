@@ -10,17 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
-	"os"
 	"path/filepath"
-	"strings"
-	"time"
 
 	"j-cicd/internal/config"
-	"j-cicd/internal/detect"
 	"j-cicd/internal/execx"
 	"j-cicd/internal/pipeline"
-	"j-cicd/internal/runlog"
 	"j-cicd/internal/store"
 )
 
@@ -108,50 +102,32 @@ func Run(ctx context.Context, st *store.Store, t Target, opts Options) (store.Ru
 	}
 	defer unlock()
 
-	dir, configPath, err := absPaths(t)
+	src, err := resolveBuild(ctx, t, opts.Commit)
 	if err != nil {
 		return store.Run{}, err
 	}
 
-	// The revision tags each image with the commit it was built from, so
-	// a deploy has something immutable to pin even though "latest" moves.
-	revision, hasRevision := detect.GitRevision(dir)
-
-	// A release branch means building that branch's commit rather than
-	// the directory, so the revision is the branch's, never "-dirty". A
-	// config that doesn't load is left for execute to record as such.
-	var rel *release
-	var relErr error
-	if cfg, err := config.Load(configPath, ""); err == nil && cfg.Branch != "" {
-		rel, relErr = resolveRelease(ctx, dir, cfg.Branch, cfg.Remote, opts.Commit)
-		if relErr == nil {
-			revision, hasRevision = rel.revision, true
-		}
-	} else if err == nil && opts.Commit != "" {
-		relErr = errors.New("--commit needs branch: in the config, so there is a release history to take the commit from")
-	}
-
 	// How the built commit relates to its remote, so nobody has to guess
 	// whether "main" meant the local branch or origin's.
-	syncNote := syncWarning(ctx, dir, rel)
+	syncNote := syncWarning(ctx, src.dir, src.rel)
 
 	return record(ctx, st, store.Run{
 		Project:  t.Name,
-		Dir:      dir,
-		Config:   configPath,
-		Revision: revision,
+		Dir:      src.dir,
+		Config:   src.configPath,
+		Revision: src.revision,
 		Push:     opts.Push,
-	}, opts, fmt.Sprintf("of %q in %s", t.Name, dir), func(env *runEnv) error {
-		if !hasRevision && relErr == nil {
-			env.log.Printf("no git revision for %s — images will only be tagged \"latest\"", dir)
+	}, opts, fmt.Sprintf("of %q in %s", t.Name, src.dir), func(env *runEnv) error {
+		if !src.hasRevision && src.relErr == nil {
+			env.log.Printf("no git revision for %s — images will only be tagged \"latest\"", src.dir)
 		}
-		if relErr != nil {
-			return relErr
+		if src.relErr != nil {
+			return src.relErr
 		}
 		if syncNote != "" {
 			env.warnf("%s", syncNote)
 		}
-		return prepareAndExecute(ctx, st.Root(), t.Name, dir, configPath, revision, rel, opts, env)
+		return prepareAndExecute(ctx, src, snapshotDir(st.Root(), t.Name), opts, env)
 	})
 }
 
@@ -181,9 +157,8 @@ func Rollback(ctx context.Context, st *store.Store, t Target, opts Options) (sto
 		if err != nil {
 			return &ConfigError{Err: err}
 		}
-		p := pipeline.New(dir, pipeline.Options{Runner: runnerFor(opts, env.out), Logger: env.log, Progress: env.stages, OnStage: env.onStage, Detail: env.detail})
+		p := pipeline.New(dir, pipeline.Options{Runner: runnerFor(opts, env.out), Logger: env.log, Progress: env.stages, Stages: env.tracker, Detail: env.detail})
 		err = p.Rollback(ctx, cfg)
-		recordStages(env.run, p.Stages())
 		if err != nil {
 			if ctx.Err() != nil {
 				return fmt.Errorf("cancelled: %w", err)
@@ -218,162 +193,6 @@ func absPaths(t Target) (dir, configPath string, err error) {
 	return dir, configPath, nil
 }
 
-// runEnv is what a run's body gets from record: where its output goes,
-// and the run record it can add results to before it is finished.
-type runEnv struct {
-	// out receives command output: the run log, plus the echo and the
-	// failure tail when those are on.
-	out io.Writer
-	// log writes timestamped lines to the run log (and the echo).
-	log *log.Logger
-	// progress is the concise stream, or nil (see Options.Progress).
-	progress io.Writer
-	// stages is where the pipeline writes its stage lines: the concise
-	// stream, or nil.
-	stages io.Writer
-	// onStage is called as each pipeline stage begins. It writes the stage's
-	// marker to the run log and discards the output kept so far, so a
-	// failure's tail is that stage's output alone.
-	onStage func(kind, name string)
-	// detail receives lines that explain a stage's outcome but that no
-	// command printed: the failure tail includes them.
-	detail io.Writer
-	run    *store.Run
-	// warnings collects every warnf, for callers that report them
-	// themselves (Plan).
-	warnings []string
-}
-
-// warnf records a warning in the log and, in concise mode, on the
-// progress stream, where it would otherwise be lost among hidden output.
-func (e *runEnv) warnf(format string, args ...any) {
-	e.warnings = append(e.warnings, fmt.Sprintf(format, args...))
-	e.log.Printf("warning: "+format, args...)
-	if e.progress != nil {
-		fmt.Fprintf(e.progress, "warning: "+format+"\n", args...)
-	}
-}
-
-// tailLines is how much of a failed command's output concise mode shows.
-const tailLines = 40
-
-// record starts r in the store, logs its ID and what it is, runs fn with
-// the run's output wiring, and records how it ended. A run is recorded
-// even when fn fails before doing anything, so it shows up in history.
-func record(ctx context.Context, st *store.Store, r store.Run, opts Options, what string, fn func(*runEnv) error) (store.Run, error) {
-	h, err := st.StartRun(r)
-	if err != nil {
-		return store.Run{}, err
-	}
-
-	// The tail is kept in every mode: it is recorded with a failed run, so
-	// whoever reads the result later needn't fetch the log.
-	tail := newTail(tailLines)
-	logOut := io.Writer(h.Log)
-	var progress io.Writer
-	cmdOut := io.MultiWriter(h.Log, tail)
-	if opts.Echo != nil {
-		logOut = io.MultiWriter(h.Log, opts.Echo)
-		cmdOut = io.MultiWriter(logOut, tail)
-	} else if opts.Progress != nil {
-		progress = opts.Progress
-		fmt.Fprintf(progress, "run %s started\n", h.Run.ID)
-	}
-	logger := log.New(logOut, "", log.LstdFlags)
-	logger.Printf("run %s %s", h.Run.ID, what)
-
-	// Stage markers go to the run log in every mode (concise, quiet and Echo
-	// alike), because `logs --stage` and a failure's tail rely on them. A
-	// stage that prints no progress line still gets one and still starts a
-	// fresh tail, so the tail never shows an earlier stage's output.
-	env := &runEnv{out: cmdOut, log: logger, progress: progress, run: &h.Run, stages: progress}
-	var stageStart time.Time
-	env.onStage = func(kind, name string) {
-		tail.reset()
-		runlog.WriteStageMarker(h.Log, kind, name)
-		// Record the stage now, not when the run ends, so history and the
-		// dashboard show a running run's progress. The final list from the
-		// pipeline replaces this one (see recordStages).
-		now := time.Now()
-		if n := len(h.Run.Stages); n > 0 && h.Run.Stages[n-1].Status == pipeline.StageRunning {
-			h.Run.Stages[n-1].Status = pipeline.StageOK
-			h.Run.Stages[n-1].Seconds = now.Sub(stageStart).Round(100 * time.Millisecond).Seconds()
-		}
-		h.Run.Stages = append(h.Run.Stages, store.RunStage{Name: name, Kind: kind, Status: pipeline.StageRunning})
-		stageStart = now
-		_ = h.Save() // progress only: the final record is written by Finish
-	}
-	env.detail = tail
-	runErr := fn(env)
-
-	status := store.StatusSuccess
-	switch {
-	case runErr == nil:
-	case ctx.Err() != nil:
-		status = store.StatusCancelled
-	default:
-		status = store.StatusFailed
-	}
-	errMsg := ""
-	if runErr != nil {
-		errMsg = runErr.Error()
-		logger.Printf("run %s: %v", status, runErr)
-		if lines := tailLinesOf(tail); progress != nil && len(lines) > 0 {
-			fmt.Fprintf(progress, "--- last %d lines of output (full log: j-cicd logs %s) ---\n%s\n---\n", len(lines), h.Run.ID, strings.Join(lines, "\n"))
-		}
-		h.Run.Failure = failureOf(ctx, runErr, tailLinesOf(tail))
-	} else {
-		logger.Printf("run succeeded")
-	}
-
-	if err := h.Finish(status, errMsg); err != nil {
-		return h.Run, errors.Join(runErr, err)
-	}
-	return h.Run, runErr
-}
-
-// failureOf describes why a run failed, from the error that stopped it
-// and the end of the failing stage's output.
-func failureOf(ctx context.Context, err error, tail []string) *store.RunFailure {
-	f := &store.RunFailure{Kind: store.FailureRun, Message: err.Error(), Tail: tail}
-	var se *pipeline.StageError
-	if errors.As(err, &se) {
-		f.Kind, f.Stage, f.TimedOut = se.Kind, se.Stage, se.TimedOut
-		if se.ExitCode >= 0 {
-			code := se.ExitCode
-			f.ExitCode = &code
-		}
-	}
-	var ce *ConfigError
-	switch {
-	case ctx.Err() != nil:
-		f.Kind = store.FailureCancelled
-	case errors.As(err, &ce):
-		f.Kind = store.FailureConfig
-	}
-	return f
-}
-
-// recordStages copies the pipeline's stage results into the run.
-func recordStages(run *store.Run, stages []pipeline.StageResult) {
-	run.Stages = nil // the live list onStage kept; this one has the outcomes
-	for _, s := range stages {
-		rs := store.RunStage{Name: s.Name, Kind: s.Kind, Status: s.Status, Seconds: s.Duration.Round(100 * time.Millisecond).Seconds(), TimedOut: s.TimedOut}
-		if s.ExitCode >= 0 {
-			code := s.ExitCode
-			rs.ExitCode = &code
-		}
-		run.Stages = append(run.Stages, rs)
-	}
-}
-
-func tailLinesOf(t *tailWriter) []string {
-	if t == nil {
-		return nil
-	}
-	return t.Lines()
-}
-
 // runnerFor is opts.Runner, else real processes writing to out. One
 // writer for both streams keeps stdout and stderr in the order they were
 // written.
@@ -393,110 +212,4 @@ func stepEnv(revision string) []string {
 		return nil
 	}
 	return []string{"J_CICD_REVISION=" + revision}
-}
-
-// prepared is a pipeline ready to run: the directory to run it in, its
-// config, and how to clean up (remove the snapshot, if there is one).
-type prepared struct {
-	dir     string
-	cfg     *config.Config
-	cleanup func()
-}
-
-// prepare resolves what a run builds. Without a release it's the project
-// directory and its config. With one it's a fresh snapshot of the release
-// commit, with the config as committed there. snapDir is where the
-// snapshot goes.
-func prepare(ctx context.Context, snapDir, dir, configPath, revision string, rel *release, env *runEnv) (*prepared, error) {
-	if rel == nil {
-		cfg, err := config.Load(configPath, revision)
-		if err != nil {
-			return nil, &ConfigError{Err: err}
-		}
-		return &prepared{dir: dir, cfg: cfg, cleanup: func() {}}, nil
-	}
-
-	env.log.Printf("building %s at %s from a clean checkout (uncommitted changes and other branches in %s are not included)", rel.source(), rel.revision, dir)
-	snap, err := createSnapshot(ctx, snapDir, dir, rel)
-	if err != nil {
-		return nil, err
-	}
-	cleanup := func() {
-		if err := snap.remove(); err != nil {
-			env.warnf("couldn't remove snapshot %s: %v", snap.dir, err)
-		}
-	}
-	buildDir := filepath.Join(snap.dir, rel.prefix)
-
-	// The config is part of what's released, so it comes from the commit
-	// too, unless it lives outside the project (--config elsewhere).
-	if inside, err := filepath.Rel(dir, configPath); err == nil && inside != ".." && !strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
-		configPath = filepath.Join(buildDir, inside)
-		if _, err := os.Stat(configPath); errors.Is(err, os.ErrNotExist) {
-			cleanup()
-			if rel.remote != "" {
-				return nil, &ConfigError{Err: fmt.Errorf("%s/%s at %s has no %s: push it to %s (if it's only committed locally) or set remote: none to build the local branch", rel.remote, rel.branch, rel.revision, inside, rel.remote)}
-			}
-			return nil, &ConfigError{Err: fmt.Errorf("%s at %s has no %s: commit it to %s", rel.branch, rel.revision, inside, rel.branch)}
-		}
-	}
-	cfg, err := config.Load(configPath, revision)
-	if err != nil {
-		cleanup()
-		return nil, &ConfigError{Err: err}
-	}
-	if cfg.Branch != rel.branch {
-		env.warnf("the config committed on %s doesn't say branch: %s (only your working copy does) — commit it so the setting is part of the project", rel.branch, rel.branch)
-	}
-	if cfg.Remote != rel.setting {
-		env.warnf("the config committed on %s doesn't say remote: %q (only your working copy does) — commit it so the setting is part of the project", rel.branch, rel.setting)
-	}
-	return &prepared{dir: buildDir, cfg: cfg, cleanup: cleanup}, nil
-}
-
-// prepareAndExecute runs the pipeline in dir, or, when rel is set, in a
-// fresh snapshot of the release commit that is removed afterwards.
-func prepareAndExecute(ctx context.Context, root, project, dir, configPath, revision string, rel *release, opts Options, env *runEnv) error {
-	prep, err := prepare(ctx, snapshotDir(root, project), dir, configPath, revision, rel, env)
-	if err != nil {
-		return err
-	}
-	defer prep.cleanup()
-	return execute(ctx, prep.dir, prep.cfg, revision, opts, env)
-}
-
-func execute(ctx context.Context, dir string, cfg *config.Config, revision string, opts Options, env *runEnv) error {
-	p := pipeline.New(dir, pipeline.Options{
-		Push:        opts.Push,
-		Deploy:      opts.Deploy,
-		Revision:    revision,
-		DeployDirty: opts.DeployDirty,
-		StepsOnly:   opts.StepsOnly,
-		Runner:      runnerFor(opts, env.out, stepEnv(revision)...),
-		Logger:      env.log,
-		Progress:    env.stages,
-		OnStage:     env.onStage,
-		Detail:      env.detail,
-	})
-	err := p.Run(ctx, cfg)
-	recordStages(env.run, p.Stages())
-	for _, img := range p.Images() {
-		env.run.Images = append(env.run.Images, store.RunImage{Name: img.Name, Repository: img.Repository, Tags: img.Tags, Digest: img.Digest})
-	}
-	for _, v := range p.Verified() {
-		env.run.Verified = append(env.run.Verified, store.RunVerify{URL: v.URL, Attempts: v.Attempts, Seconds: v.Duration.Round(100 * time.Millisecond).Seconds()})
-	}
-	for _, a := range p.Artifacts() {
-		env.run.Artifacts = append(env.run.Artifacts, store.RunArtifact{Name: a.Name, Path: filepath.ToSlash(a.Path), SHA256: a.SHA256, Size: a.Size})
-	}
-	if p.Deployed() {
-		env.run.Deployed, env.run.DeployHost = true, cfg.Deploy.Target()
-	}
-	if err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("cancelled: %w", err)
-		}
-		return err
-	}
-	return nil
 }

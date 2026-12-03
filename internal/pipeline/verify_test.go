@@ -53,11 +53,12 @@ func TestVerifyRetriesUntilTheNewReleaseIsServed(t *testing.T) {
 	runner := &fakeRunner{}
 	var progress strings.Builder
 	p := verifyPipeline(runner)
-	p.progress = &progress
-	if err := p.Run(context.Background(), verifyConfig(t, srv.URL+"/version.json", "10s")); err != nil {
+	p.opts.Progress = &progress
+	res, err := p.Run(context.Background(), verifyConfig(t, srv.URL+"/version.json", "10s"))
+	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if v := p.Verified(); len(v) != 1 || v[0].Attempts != 3 || v[0].Duration <= 0 {
+	if v := res.Verified; len(v) != 1 || v[0].Attempts != 3 || v[0].Duration <= 0 {
 		t.Errorf("Verified = %+v, want one check that took 3 attempts", v)
 	}
 	if !strings.Contains(progress.String(), "• verified "+srv.URL+"/version.json (3 attempts, ") {
@@ -81,7 +82,7 @@ func TestVerifyFailureFailsTheRunAndPointsAtRollback(t *testing.T) {
 	defer srv.Close()
 
 	p := verifyPipeline(&fakeRunner{})
-	err := p.Run(context.Background(), verifyConfig(t, srv.URL, "20ms"))
+	res, err := p.Run(context.Background(), verifyConfig(t, srv.URL, "20ms"))
 	if err == nil {
 		t.Fatal("Run succeeded against a site serving another release")
 	}
@@ -91,7 +92,7 @@ func TestVerifyFailureFailsTheRunAndPointsAtRollback(t *testing.T) {
 		}
 	}
 	// The deploy itself did happen: the record should say so.
-	if !p.Deployed() {
+	if !res.Deployed {
 		t.Error("Deployed = false, but the deploy stage completed")
 	}
 }
@@ -100,12 +101,12 @@ func TestVerifyWrongStatusAndUnreachable(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "down", http.StatusBadGateway)
 	}))
-	err := verifyPipeline(&fakeRunner{}).Run(context.Background(), verifyConfig(t, srv.URL, "0s"))
+	_, err := verifyPipeline(&fakeRunner{}).Run(context.Background(), verifyConfig(t, srv.URL, "0s"))
 	if err == nil || !strings.Contains(err.Error(), "got status 502, want 200") {
 		t.Errorf("err = %v, want the status mismatch", err)
 	}
 	srv.Close()
-	err = verifyPipeline(&fakeRunner{}).Run(context.Background(), verifyConfig(t, srv.URL, "0s"))
+	_, err = verifyPipeline(&fakeRunner{}).Run(context.Background(), verifyConfig(t, srv.URL, "0s"))
 	if err == nil || !strings.Contains(err.Error(), "request failed") {
 		t.Errorf("err = %v, want a connection failure", err)
 	}
@@ -116,7 +117,7 @@ func TestVerifyExpandsRevisionInURL(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { path.Store(r.URL.Path) }))
 	defer srv.Close()
 	cfg := deployConfig(t, &config.Deploy{Host: "vps", Verify: []config.Verify{{URL: srv.URL + "/releases/{{revision}}"}}})
-	if err := verifyPipeline(&fakeRunner{}).Run(context.Background(), cfg); err != nil {
+	if _, err := verifyPipeline(&fakeRunner{}).Run(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	if path.Load() != "/releases/"+rev {
@@ -132,11 +133,11 @@ func TestVerifyOnlyAfterADeploy(t *testing.T) {
 
 	// --no-deploy: nothing new is live, so there is nothing to verify.
 	p := New("/proj", Options{Push: true, Deploy: false, Revision: rev, Runner: &fakeRunner{}, Logger: log.New(io.Discard, "", 0)})
-	if err := p.Run(context.Background(), cfg); err != nil {
+	if _, err := p.Run(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	// A failed deploy never reaches verify either.
-	if err := verifyPipeline(&fakeRunner{failOn: "ssh "}).Run(context.Background(), cfg); err == nil {
+	if _, err := verifyPipeline(&fakeRunner{failOn: "ssh "}).Run(context.Background(), cfg); err == nil {
 		t.Fatal("want the deploy to fail")
 	}
 	if hits.Load() != 0 {
@@ -151,7 +152,7 @@ func TestVerifyStopsWhenCancelled(t *testing.T) {
 	p := New("/proj", Options{Push: true, Deploy: true, Revision: rev, Runner: &fakeRunner{}, Logger: log.New(io.Discard, "", 0), VerifyInterval: time.Hour})
 	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
 	done := make(chan error, 1)
-	go func() { done <- p.Run(ctx, verifyConfig(t, srv.URL, "1h")) }()
+	go func() { _, err := p.Run(ctx, verifyConfig(t, srv.URL, "1h")); done <- err }()
 	select {
 	case err := <-done:
 		if err == nil {

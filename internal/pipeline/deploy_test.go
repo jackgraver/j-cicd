@@ -41,7 +41,8 @@ func runWith(t *testing.T, runner *fakeRunner, cfg *config.Config, o runOpts) er
 		Push: o.push, Deploy: o.deploy, Revision: o.revision, DeployDirty: o.deployDirty,
 		Runner: runner, Logger: log.New(io.Discard, "", 0),
 	})
-	return p.Run(context.Background(), cfg)
+	_, err := p.Run(context.Background(), cfg)
+	return err
 }
 
 var deployAll = runOpts{push: true, deploy: true, revision: rev}
@@ -207,7 +208,7 @@ func TestDeploySendsTheReleaseComposeFile(t *testing.T) {
 	runner := &fakeRunner{}
 	var logged strings.Builder
 	p := New(dir, Options{Push: true, Deploy: true, Revision: rev, Runner: runner, Logger: log.New(&logged, "", 0)})
-	if err := p.Run(context.Background(), cfg); err != nil {
+	if _, err := p.Run(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
 
@@ -226,7 +227,7 @@ func TestMissingComposeFileIsRefusedBeforeBuilding(t *testing.T) {
 	cfg := deployConfig(t, &config.Deploy{Host: "deploy@vps", ComposeFile: "nope.yml"})
 	runner := &fakeRunner{}
 	p := New(t.TempDir(), Options{Push: true, Deploy: true, Revision: rev, Runner: runner, Logger: log.New(io.Discard, "", 0)})
-	err := p.Run(context.Background(), cfg)
+	_, err := p.Run(context.Background(), cfg)
 	if err == nil || !strings.Contains(err.Error(), "deploy.compose_file") {
 		t.Fatalf("err = %v", err)
 	}

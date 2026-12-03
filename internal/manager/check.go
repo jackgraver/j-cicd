@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"j-cicd/internal/config"
-	"j-cicd/internal/detect"
 	"j-cicd/internal/store"
 )
 
@@ -22,14 +20,16 @@ import (
 // committed config is used, so a feature branch can be checked while a
 // release branch is configured. It is recorded as a run of kind check.
 func Check(ctx context.Context, st *store.Store, t Target, ref string, opts Options) (store.Run, error) {
-	dir, configPath, err := absPaths(t)
+	// The directory as on disk, whatever branch: says: a check of the
+	// working tree is a check of what is on disk.
+	src, err := localBuild(t)
 	if err != nil {
 		return store.Run{}, err
 	}
+	dir, configPath, revision := src.dir, src.configPath, src.revision
 	opts.StepsOnly = true
 
 	var rel *release
-	revision, _ := detect.GitRevision(dir)
 	if ref == "" {
 		unlock, err := lock(st, t)
 		if err != nil {
@@ -55,7 +55,7 @@ func Check(ctx context.Context, st *store.Store, t Target, ref string, opts Opti
 		Revision: revision,
 	}, opts, what, func(env *runEnv) error {
 		if rel == nil {
-			return prepareAndExecute(ctx, st.Root(), t.Name, dir, configPath, revision, nil, opts, env)
+			return prepareAndExecute(ctx, src, snapshotDir(st.Root(), t.Name), opts, env)
 		}
 		// A check of a ref holds no lock, so its snapshot is unique per run:
 		// it can't collide with a release run's, and two checks of one
@@ -67,7 +67,7 @@ func Check(ctx context.Context, st *store.Store, t Target, ref string, opts Opti
 			return err
 		}
 		defer prep.cleanup()
-		return execute(ctx, prep.dir, prep.cfg, revision, opts, env)
+		return execute(ctx, prep, opts, env)
 	})
 }
 
@@ -110,19 +110,5 @@ func prepareRef(ctx context.Context, snapDir, dir, configPath string, rel *relea
 		cleanup()
 		return nil, err
 	}
-	return &prepared{dir: buildDir, cfg: cfg, cleanup: cleanup}, nil
-}
-
-// committedConfig loads the config as committed in a checkout whose project
-// directory is buildDir, unless it lives outside the project (--config
-// elsewhere), in which case configPath itself is loaded.
-func committedConfig(dir, configPath, buildDir, revision string) (*config.Config, error) {
-	if inside, err := filepath.Rel(dir, configPath); err == nil && inside != ".." && !strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
-		configPath = filepath.Join(buildDir, inside)
-	}
-	cfg, err := config.Load(configPath, revision)
-	if err != nil {
-		return nil, &ConfigError{Err: fmt.Errorf("at %s: %w", revision, err)}
-	}
-	return cfg, nil
+	return &prepared{dir: buildDir, cfg: cfg, revision: rel.revision, cleanup: cleanup}, nil
 }

@@ -401,8 +401,8 @@ output depends on who is reading:
   its log marker is just `== stage artifacts ==`; `next` always gives the
   unambiguous `--stage 'step test'` form. All of it is in
   `run.json`, so it survives the process and appears in `history --json`.
-  Code: `pipeline.StageError`/`Stages()` (`internal/pipeline/stage.go`),
-  `failureOf` in `internal/manager/manager.go`, cleaning in
+  Code: `pipeline.StageError`/`StageTracker` (`internal/pipeline/stage.go`),
+  `failureOf` in `internal/manager/record.go`, cleaning in
   `internal/runlog/clean.go`, the JSON objects in `internal/report`.
 - **`--json`** (`run`, `rollback`, `list`, `history`) prints machine-readable
   results on stdout — for `run` one object with `id`, `status`, `error`,
@@ -500,7 +500,13 @@ builds without pushing.
   (`config.go`), and the `deploy:` section (`deploy.go`).
 - `internal/pipeline/` — runs a project's steps in order, stops on first
   failure, then builds/pushes each image.
-  - `pipeline.go` — the orchestration state machine.
+  - `pipeline.go` — the orchestration state machine. `New` keeps the
+    `Options` it's given; `Run` returns a `Result` (images, artifacts,
+    deployed, verified, stages).
+  - `stage.go` — stage kinds, `StageError`, and `StageTracker`, the one
+    record of a run's stages: the pipeline begins and ends stages on it,
+    and the manager passes in the run's tracker (shared with a merge's own
+    stages) and saves `run.json` as each stage begins.
   - `docker.go` — assembles `docker build`/`docker push` invocations.
   - `dockercheck.go` — the pre-run Docker check, diagnosis, and
     auto-start; `dockercheck_unix.go` probes the socket and groups.
@@ -525,13 +531,25 @@ builds without pushing.
   Plain JSON written atomically (temp file + rename).
 - `internal/manager/` — executes a project as a recorded run: lock, record
   start, send all output to the run log (optionally echoed), record the
-  outcome. Also `Launch` (detached background run) and `Cancel`.
-  Every pipeline run, CLI or dashboard, goes through `manager.Run`.
-  `plan.go` is `run --plan`; `tail.go` keeps a failed stage's last lines
-  for concise output; `check.go` is `check`, `merge.go` is `merge`.
-  `snapshot.go` resolves a release `branch:` and manages its worktree
-  checkout (plain `git` via `os/exec`, like `detect`: it's repository
-  plumbing, not a pipeline command, and its tests use real repos).
+  outcome. Every pipeline run, CLI or dashboard, goes through `manager.Run`.
+  One file per concern:
+  - `manager.go` — the API: `Target`, `Options`, `Run`, `Rollback`,
+    `Busy`, the project lock.
+  - `record.go` — recording a run: output wiring (`runEnv`), the stage
+    tracker hook, the outcome and `failure`, and `recordResult`/
+    `runStages`, the one place pipeline results become store records
+    (`store` keeps its own types and doesn't import `pipeline`).
+    `tail.go` keeps a failed stage's last lines.
+  - `build.go` — what a run builds, resolved once (`buildSource`: the
+    directory and its config, or a release), `prepare` and `execute`.
+  - `snapshot.go` — release `branch:`/`remote:` resolution and the
+    worktree checkout; `sync.go` — local vs. upstream warnings; `git.go`
+    — the git helpers (plain `git` via `os/exec`, like `detect`: it's
+    repository plumbing, not a pipeline command, and the tests use real
+    repos).
+  - `plan.go` is `run --plan`, `check.go` is `check`, `merge.go` and
+    `mergeplan.go` are `merge` and `merge --plan`, `background.go` is
+    `Launch` (detached background run) and `Cancel`.
 - `internal/display/` — shared formatting of runs (status symbols, ages,
   durations) for the CLI tables and the dashboard.
 - `internal/tui/` — the Bubble Tea dashboard (`tui.go`) and its log viewer

@@ -27,11 +27,11 @@ import (
 // revision out) can't be deployed, and neither can a build of uncommitted
 // changes unless DeployDirty says so.
 func (p *Pipeline) deployRefs(cfg *config.Config) ([]string, error) {
-	if p.revision == "" {
+	if p.opts.Revision == "" {
 		return nil, errors.New("no git revision to tag it with (is the project a git repository with at least one commit?)")
 	}
-	if strings.HasSuffix(p.revision, "-dirty") && !p.deployDirty {
-		return nil, fmt.Errorf("the tree has uncommitted changes (revision %s); commit them, or pass --deploy-dirty to deploy them anyway", p.revision)
+	if strings.HasSuffix(p.opts.Revision, "-dirty") && !p.opts.DeployDirty {
+		return nil, fmt.Errorf("the tree has uncommitted changes (revision %s); commit them, or pass --deploy-dirty to deploy them anyway", p.opts.Revision)
 	}
 	if f := cfg.Deploy.ComposeFile; f != "" {
 		if _, err := os.Stat(filepath.Join(p.projectDir, f)); err != nil {
@@ -43,10 +43,10 @@ func (p *Pipeline) deployRefs(cfg *config.Config) ([]string, error) {
 	}
 	var refs []string
 	for _, img := range cfg.DeployImages() {
-		if !slices.Contains(img.Tags, p.revision) {
-			return nil, fmt.Errorf("image %s isn't tagged %q: deploy needs the per-commit tag, so drop tags: from it (or include the revision)", img.Label(), p.revision)
+		if !slices.Contains(img.Tags, p.opts.Revision) {
+			return nil, fmt.Errorf("image %s isn't tagged %q: deploy needs the per-commit tag, so drop tags: from it (or include the revision)", img.Label(), p.opts.Revision)
 		}
-		refs = append(refs, ref(img, p.revision))
+		refs = append(refs, ref(img, p.opts.Revision))
 	}
 	return refs, nil
 }
@@ -79,7 +79,7 @@ func (p *Pipeline) runDeploy(ctx context.Context, cfg *config.Config, refs []str
 		args[len(args)-1] += " --compose-b64 " + shellQuote(encoded)
 		shown += fmt.Sprintf(" --compose-b64 <%s, %d bytes>", f, len(data))
 	}
-	p.log.Printf("[deploy] %s %s", name, shown)
+	p.opts.Logger.Printf("[deploy] %s %s", name, shown)
 	return p.exec(ctx, cfg.DeployTimeout(DefaultTimeout), "", name, args...)
 }
 
@@ -88,7 +88,7 @@ func (p *Pipeline) runDeploy(ctx context.Context, cfg *config.Config, refs []str
 // built from. The agent verifies every file against its hash before it
 // installs anything.
 func (p *Pipeline) deployArtifacts(ctx context.Context, cfg *config.Config) error {
-	in, ok := p.runner.(execx.InputRunner)
+	in, ok := p.opts.Runner.(execx.InputRunner)
 	if !ok {
 		return errors.New("this runner can't send artifacts (it has no stdin support)")
 	}
@@ -98,11 +98,11 @@ func (p *Pipeline) deployArtifacts(ctx context.Context, cfg *config.Config) erro
 		refs[i] = a.Ref()
 	}
 	extra := []string{"--artifacts-stdin"}
-	if p.revision != "" {
-		extra = append(extra, "--revision", p.revision)
+	if p.opts.Revision != "" {
+		extra = append(extra, "--revision", p.opts.Revision)
 	}
 	name, args := agentCommand(cfg.Deploy, "deploy", append(refs, extra...)...)
-	p.log.Printf("[deploy] %s %s  (+ %d artifact(s) on stdin)", name, strings.Join(args, " "), len(arts))
+	p.opts.Logger.Printf("[deploy] %s %s  (+ %d artifact(s) on stdin)", name, strings.Join(args, " "), len(arts))
 	_, err := withDeadline(ctx, cfg.DeployTimeout(DefaultTimeout), func(ctx context.Context) ([]byte, error) {
 		stream := artifactStream(arts)
 		defer stream.Close()
@@ -134,7 +134,7 @@ func (p *Pipeline) rollback(ctx context.Context, cfg *config.Config) error {
 	name, args := agentCommand(cfg.Deploy, "rollback")
 	p.stage(KindRollback, target)
 	p.say("rolling back on %s", target)
-	p.log.Printf("[rollback] %s %s", name, strings.Join(args, " "))
+	p.opts.Logger.Printf("[rollback] %s %s", name, strings.Join(args, " "))
 	if err := p.exec(ctx, cfg.DeployTimeout(DefaultTimeout), "", name, args...); err != nil {
 		return stageErr(KindRollback, target, err, "rollback on %s failed: %v", target, err)
 	}
