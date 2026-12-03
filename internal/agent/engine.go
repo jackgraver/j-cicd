@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -518,7 +517,10 @@ func (a *Agent) targetFor(proj *Project) (Target, error) {
 	if a.newTarget != nil {
 		return a.newTarget(proj), nil
 	}
-	return nil, errors.New("no target for project " + proj.Name)
+	if proj.IsFiles() {
+		return nil, fmt.Errorf("project %q installs files (files: in the agent config), so it is deployed with artifacts, not images", proj.Name)
+	}
+	return &composeTarget{a: a, proj: proj}, nil
 }
 
 func describeChanges(changes []Change) string {

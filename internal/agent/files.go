@@ -656,9 +656,6 @@ func syncDir(dir string) {
 	}
 }
 
-// hexOf strips the sha256: prefix the state records hashes with.
-func hexOf(s string) string { return strings.TrimPrefix(s, "sha256:") }
-
 func describeFiles(rs []fileRelease) string {
 	parts := make([]string, len(rs))
 	for i, r := range rs {
@@ -672,4 +669,39 @@ func shortFileLabel(r fileRelease) string {
 		return r.rev
 	}
 	return "sha256:" + shortID(r.hash)
+}
+
+// locked runs fn with the project's deploy lock held and its state loaded,
+// so two deploys (or a deploy and a rollback) can't interleave.
+func (a *Agent) locked(ctx context.Context, proj *Project, fn func(*v1State) error) error {
+	if err := os.MkdirAll(a.cfg.StateDir, 0o700); err != nil {
+		return fmt.Errorf("creating state dir: %w", err)
+	}
+	unlock, err := lockFile(ctx, filepath.Join(a.cfg.StateDir, proj.Name+".lock"), func() {
+		a.log.Printf("another deploy of %q is in progress, waiting for it to finish", proj.Name)
+	})
+	if err != nil {
+		return fmt.Errorf("taking deploy lock: %w", err)
+	}
+	defer unlock()
+
+	st, err := loadV1State(a.cfg.StateDir, proj.Name)
+	if err != nil {
+		return err
+	}
+	return fn(st)
+}
+
+// runPreDeploy runs pre_deploy (sh -c, from dir) with J_CICD_SERVICES set
+// to names (services or files) and J_CICD_RELEASE to parts (name=release).
+func (a *Agent) runPreDeploy(ctx context.Context, proj *Project, dir string, names, parts []string) error {
+	if proj.PreDeploy == "" {
+		return nil
+	}
+	a.log.Printf("pre_deploy: %s", proj.PreDeploy)
+	return a.runner.Run(ctx, dir, "env",
+		"J_CICD_PROJECT="+proj.Name,
+		"J_CICD_SERVICES="+strings.Join(names, " "),
+		"J_CICD_RELEASE="+strings.Join(parts, " "),
+		"sh", "-c", proj.PreDeploy)
 }

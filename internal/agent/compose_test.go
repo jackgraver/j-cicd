@@ -43,7 +43,7 @@ func TestComposeSentWithDeployIsStoredAndUsed(t *testing.T) {
 	if data, err := os.ReadFile(composePath(cfg.StateDir, "st", composeHash("services: v1\n"))); err != nil || string(data) != "services: v1\n" {
 		t.Errorf("stored compose = %q, %v", data, err)
 	}
-	if c := state(t, cfg).Compose; c == nil || c.Current != composeHash("services: v1\n") || c.Previous != "" {
+	if c := state(t, cfg).Components[ComposeComponent]; c == nil || c.Current.Ref != "sha256:"+composeHash("services: v1\n") || c.Previous == nil || c.Previous.Ref != "" {
 		t.Errorf("compose state = %+v", c)
 	}
 }
@@ -62,7 +62,7 @@ func TestComposeOnlyChangeAppliesToEveryDeployedService(t *testing.T) {
 	if len(ups) != 1 || !usesCompose(cfg, ups[0], "v2") || !strings.HasSuffix(ups[0], "up -d --no-deps backend frontend") {
 		t.Errorf("up = %q, want both services on the new compose file", ups)
 	}
-	if c := state(t, cfg).Compose; c.Current != composeHash("v2") || c.Previous != composeHash("v1") {
+	if c := state(t, cfg).Components[ComposeComponent]; c.Current.Ref != "sha256:"+composeHash("v2") || c.Previous.Ref != "sha256:"+composeHash("v1") {
 		t.Errorf("compose state = %+v", c)
 	}
 }
@@ -102,7 +102,7 @@ func TestFailedDeployRollsBackOntoTheOldComposeFile(t *testing.T) {
 	if len(ups) != 2 || !usesCompose(cfg, ups[0], "v2") || !usesCompose(cfg, ups[1], "v1") {
 		t.Errorf("up = %q, want the release on v2 then the rollback on v1", ups)
 	}
-	if c := state(t, cfg).Compose; c.Current != composeHash("v1") {
+	if c := state(t, cfg).Components[ComposeComponent]; c.Current.Ref != "sha256:"+composeHash("v1") {
 		t.Errorf("compose state = %+v, want v1 still current", c)
 	}
 }
@@ -124,7 +124,7 @@ func TestRollbackRestoresTheComposeFile(t *testing.T) {
 	if got := docker.running["BACKEND_IMAGE"]; got != beV1Digest {
 		t.Errorf("backend = %s, want %s", got, beV1Digest)
 	}
-	if c := state(t, cfg).Compose; c.Current != composeHash("v1") || c.Previous != composeHash("v2") {
+	if c := state(t, cfg).Components[ComposeComponent]; c.Current.Ref != "sha256:"+composeHash("v1") || c.Previous.Ref != "sha256:"+composeHash("v2") {
 		t.Errorf("compose state = %+v", c)
 	}
 }
