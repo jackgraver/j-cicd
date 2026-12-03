@@ -16,6 +16,8 @@ type Result struct {
 	RequestID string    `json:"request_id"`
 	Operation Operation `json:"operation"`
 	Project   string    `json:"project"`
+	Kind      Kind      `json:"kind,omitempty"`
+	Revision  string    `json:"revision,omitempty"`
 	Outcome   Outcome   `json:"outcome"`
 	// PhaseReached is the last phase the operation's journal recorded
 	// ("" if it was refused before it had one).
@@ -32,16 +34,24 @@ type Result struct {
 	OpenJournal *Journal `json:"open_journal"`
 	// Components are the components the operation concerned, in the
 	// project's order.
-	Components      []Component `json:"components"`
-	DurationSeconds float64     `json:"duration_seconds"`
+	Components []Component `json:"components"`
+	Started    time.Time   `json:"started,omitzero"`
+	Finished   time.Time   `json:"finished,omitzero"`
+	// DurationSeconds is Finished - Started, to a tenth of a second.
+	DurationSeconds float64 `json:"duration_seconds"`
+	// Migrated marks a record the agent built from an older state file.
+	Migrated bool `json:"migrated,omitempty"`
 }
 
 // Recovered is an interrupted operation that an invocation resolved
 // before starting its own.
 type Recovered struct {
-	RequestID string  `json:"request_id"`
-	Phase     Phase   `json:"phase"`
-	Outcome   Outcome `json:"outcome"`
+	RequestID string    `json:"request_id"`
+	Operation Operation `json:"operation,omitempty"`
+	// Phase is the phase it was interrupted at.
+	Phase   Phase   `json:"phase"`
+	Outcome Outcome `json:"outcome"`
+	Error   string  `json:"error,omitempty"`
 }
 
 // Journal describes an operation that is open on the agent: in progress
@@ -75,6 +85,16 @@ const ComposeFileComponent = "compose-file"
 // Duration sets DurationSeconds from d, to a tenth of a second.
 func (r *Result) Duration(d time.Duration) {
 	r.DurationSeconds = d.Round(100 * time.Millisecond).Seconds()
+}
+
+// Refused is the Result of a request refused with err before anything was
+// done. req may be nil (a manifest that couldn't be read).
+func Refused(req *Request, err error) *Result {
+	r := &Result{Protocol: Version, Outcome: OutcomeRefused, Error: err.Error(), Components: []Component{}}
+	if req != nil {
+		r.RequestID, r.Operation, r.Project = req.RequestID, req.Operation, req.Project
+	}
+	return r
 }
 
 // ErrNoResult is agent output that holds no Result.

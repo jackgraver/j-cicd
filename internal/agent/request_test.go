@@ -56,8 +56,20 @@ func TestDoDeploysImagesWithTheBundledComposeFile(t *testing.T) {
 	cfg, docker := testConfig(t), &fakeDocker{}
 	a := testAgent(cfg, docker)
 	req, payload := imagesRequest([]string{beV1, feV1}, "services: v1\n")
-	if err := a.Do(context.Background(), bundle(t, req, payload)); err != nil {
-		t.Fatal(err)
+	res := a.Serve(context.Background(), bundle(t, req, payload))
+	if res.Outcome != protocol.OutcomeCommitted || res.PhaseReached != protocol.PhaseHealthy || res.RequestID != "r1" || res.Kind != protocol.KindImages {
+		t.Fatalf("result = %+v", res)
+	}
+	// backend and frontend, first deploys, plus the compose file.
+	if len(res.Components) != 3 {
+		t.Fatalf("components = %+v", res.Components)
+	}
+	be := res.Components[0]
+	if be.Name != "backend" || !be.Changed || be.From != nil || be.To.Ref != beV1Digest || be.To.Tag != "c1" || be.Running.Ref != beV1Digest {
+		t.Errorf("backend = %+v", be)
+	}
+	if c := res.Components[2]; c.Name != protocol.ComposeFileComponent || c.To.Ref != "sha256:"+composeHash("services: v1\n") {
+		t.Errorf("compose = %+v", c)
 	}
 	if ups := docker.composeCalls("up"); len(ups) != 1 || !usesCompose(cfg, ups[0], "services: v1\n") {
 		t.Errorf("up = %q", ups)
@@ -95,9 +107,9 @@ func TestDoRefusesBeforeTouchingAnything(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg, docker := testConfig(t), &fakeDocker{}
 			req, payload := tc.req()
-			err := testAgent(cfg, docker).Do(context.Background(), bundle(t, req, payload))
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("err = %v, want %q", err, tc.want)
+			res := testAgent(cfg, docker).Serve(context.Background(), bundle(t, req, payload))
+			if res.Outcome != protocol.OutcomeRefused || !strings.Contains(res.Error, tc.want) {
+				t.Errorf("result = %+v, want refused with %q", res, tc.want)
 			}
 			if len(docker.calls) != 0 {
 				t.Errorf("ran %q", docker.calls)
@@ -116,8 +128,10 @@ func filesRequest(body, rev string) (*protocol.Request, map[string]string) {
 func TestDoInstallsFilesFromTheBundle(t *testing.T) {
 	fx := newFilesFixture(t)
 	req, payload := filesRequest("bot v1", "c1")
-	if err := fx.agent.Do(context.Background(), bundle(t, req, payload)); err != nil {
-		t.Fatal(err)
+	if res := fx.agent.Serve(context.Background(), bundle(t, req, payload)); res.Outcome != protocol.OutcomeCommitted {
+		t.Fatalf("result = %+v", res)
+	} else if c := res.Components[0]; c.To.Ref != "mini-bot@sha256:"+hashOf("bot v1") || c.To.Tag != "c1" {
+		t.Errorf("component = %+v", c)
 	}
 	if fx.live() != "bot v1" {
 		t.Errorf("installed %q", fx.live())
@@ -127,13 +141,13 @@ func TestDoInstallsFilesFromTheBundle(t *testing.T) {
 	}
 
 	// The same release again needn't be sent: it's in the store.
-	if err := fx.agent.Do(context.Background(), bundle(t, req, nil)); err != nil {
-		t.Errorf("redeploy from the store: %v", err)
+	if res := fx.agent.Serve(context.Background(), bundle(t, req, nil)); res.Outcome != protocol.OutcomeNothingToDo {
+		t.Errorf("redeploy from the store: %+v", res)
 	}
 	// One that isn't stored must be.
 	req3, _ := filesRequest("bot v3", "c3")
-	if err := fx.agent.Do(context.Background(), bundle(t, req3, nil)); err == nil || !strings.Contains(err.Error(), "not sent and isn't in the agent's store") {
-		t.Errorf("err = %v", err)
+	if res := fx.agent.Serve(context.Background(), bundle(t, req3, nil)); res.Outcome != protocol.OutcomeAborted || !strings.Contains(res.Error, "not sent and isn't in the agent's store") {
+		t.Errorf("result = %+v", res)
 	}
 	if fx.live() != "bot v1" {
 		t.Errorf("installed %q after a refused deploy", fx.live())
@@ -146,9 +160,9 @@ func TestDoRefusesFilesThatDontMatchTheirHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	req, _ := filesRequest("good", "c1")
-	err := fx.agent.Do(context.Background(), bundle(t, req, map[string]string{"files/mini-bot": "evil"}))
-	if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
-		t.Errorf("err = %v", err)
+	res := fx.agent.Serve(context.Background(), bundle(t, req, map[string]string{"files/mini-bot": "evil"}))
+	if res.Outcome != protocol.OutcomeAborted || !strings.Contains(res.Error, "nothing was changed") {
+		t.Errorf("result = %+v", res)
 	}
 	if fx.live() != "old" {
 		t.Errorf("installed %q", fx.live())
@@ -161,8 +175,12 @@ func TestDoRollsBack(t *testing.T) {
 	deploy(t, a, []string{beV1}, "")
 	deploy(t, a, []string{beV2}, "")
 	req := &protocol.Request{Protocol: protocol.Version, RequestID: "r3", Operation: protocol.OpRollback, Project: "st", Kind: protocol.KindImages}
-	if err := a.Do(context.Background(), bundle(t, req, nil)); err != nil {
-		t.Fatal(err)
+	res := a.Serve(context.Background(), bundle(t, req, nil))
+	if res.Outcome != protocol.OutcomeCommitted || res.Operation != protocol.OpRollback {
+		t.Fatalf("result = %+v", res)
+	}
+	if c := res.Components; len(c) != 1 || c[0].From.Ref != beV2Digest || c[0].To.Ref != beV1Digest || c[0].Running.Ref != beV1Digest {
+		t.Errorf("components = %+v", c)
 	}
 	if got := state(t, cfg).Services["backend"].Current; got != beV1Digest {
 		t.Errorf("current = %s, want %s", got, beV1Digest)
@@ -195,8 +213,8 @@ func TestCancelSignalsTheRequestInProgress(t *testing.T) {
 	req, payload := imagesRequest([]string{beV2}, "")
 	req.RequestID = "run-42"
 	b := bundle(t, req, payload)
-	done := make(chan error, 1)
-	go func() { done <- a.Do(ctx, b) }()
+	done := make(chan *protocol.Result, 1)
+	go func() { done <- a.Serve(ctx, b) }()
 	select {
 	case <-runner.entered:
 	case <-time.After(5 * time.Second):
@@ -208,9 +226,11 @@ func TestCancelSignalsTheRequestInProgress(t *testing.T) {
 		t.Fatalf("Cancel = %v, %v", running, err)
 	}
 	select {
-	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), "rolled back") {
-			t.Errorf("Do = %v, want a rolled-back deploy", err)
+	case res := <-done:
+		if res.Outcome != protocol.OutcomeRolledBack || res.FailedPhase != protocol.PhaseApplying {
+			t.Errorf("result = %+v, want rolled back", res)
+		} else if c := res.Components[0]; !c.Changed || c.Running.Ref != beV1Digest || c.From.Ref != beV1Digest {
+			t.Errorf("component = %+v", c)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the deploy didn't stop")
@@ -270,4 +290,54 @@ func (h *hangOnce) Run(ctx context.Context, dir, name string, args ...string) er
 		return errors.New("signal: killed")
 	}
 	return h.fakeDocker.Run(ctx, dir, name, args...)
+}
+
+// Each way a deploy can end becomes its own outcome, so the build host can
+// tell "rolled back cleanly" from "production needs a human".
+func TestServeOutcomes(t *testing.T) {
+	cases := map[string]struct {
+		docker  func() *fakeDocker
+		first   bool // deploy beV1 first
+		then    func(*fakeDocker)
+		outcome protocol.Outcome
+		failed  protocol.Phase
+		running string // backend's Running ref, "" for nil
+	}{
+		"rolled back": {func() *fakeDocker { return &fakeDocker{health: map[string]string{beV2Digest: "running unhealthy"}} },
+			true, nil, protocol.OutcomeRolledBack, protocol.PhaseApplying, beV1Digest},
+		"rollback failed": {func() *fakeDocker { return &fakeDocker{health: map[string]string{beV2Digest: "running unhealthy"}} },
+			true, func(d *fakeDocker) { d.health[beV1Digest] = "exited none" }, protocol.OutcomeRollbackFailed, protocol.PhaseApplying, ""},
+		"failed in place": {func() *fakeDocker { return &fakeDocker{health: map[string]string{beV2Digest: "restarting none"}} },
+			false, nil, protocol.OutcomeFailedInPlace, protocol.PhaseApplying, "ghcr.io/o/be:c2"},
+		"pull failed": {func() *fakeDocker { return &fakeDocker{failOn: " pull "} },
+			false, nil, protocol.OutcomeAborted, protocol.PhaseReceived, ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg, docker := testConfig(t), tc.docker()
+			a := testAgent(cfg, docker)
+			if tc.first {
+				deploy(t, a, []string{beV1}, "")
+			}
+			if tc.then != nil {
+				tc.then(docker)
+			}
+			req, payload := imagesRequest([]string{beV2}, "")
+			res := a.Serve(context.Background(), bundle(t, req, payload))
+			if res.Outcome != tc.outcome || res.FailedPhase != tc.failed || res.Error == "" {
+				t.Fatalf("result = %+v", res)
+			}
+			if len(res.Components) != 1 {
+				t.Fatalf("components = %+v", res.Components)
+			}
+			c := res.Components[0]
+			got := ""
+			if c.Running != nil {
+				got = c.Running.Ref
+			}
+			if got != tc.running {
+				t.Errorf("running = %q, want %q (%+v)", got, tc.running, c)
+			}
+		})
+	}
 }

@@ -95,10 +95,92 @@ func (p *Pipeline) runDeploy(ctx context.Context, cfg *config.Config, refs []str
 			local = map[string]string{composeBundlePath: path}
 		}
 	}
-	_, err := p.sendRequest(ctx, cfg, req, func(pl protocol.Payload) (io.ReadCloser, error) {
+	return p.request(ctx, cfg, req, func(pl protocol.Payload) (io.ReadCloser, error) {
 		return os.Open(local[pl.Path])
 	})
-	return err
+}
+
+// AgentError is a deploy or rollback the agent didn't complete. Result is
+// the agent's answer, nil if none arrived: then nobody knows how the
+// operation ended (a dropped connection, an agent that crashed).
+type AgentError struct {
+	Result *protocol.Result
+	// Err is how the call itself failed, if it did.
+	Err error
+}
+
+func (e *AgentError) Error() string {
+	if e.Result == nil {
+		return fmt.Sprintf("the agent's outcome is unknown: %v", e.Err)
+	}
+	r := e.Result
+	msg := r.Error
+	if msg == "" {
+		msg = string(r.Outcome)
+	}
+	return fmt.Sprintf("%s [agent: %s]", msg, outcomeText(r.Outcome))
+}
+
+func (e *AgentError) Unwrap() error { return e.Err }
+
+// outcomeText says what an outcome means for the live system.
+func outcomeText(o protocol.Outcome) string {
+	switch o {
+	case protocol.OutcomeAborted:
+		return "aborted, nothing was changed"
+	case protocol.OutcomeRolledBack:
+		return "rolled back to the previous release"
+	case protocol.OutcomeFailedInPlace:
+		return "failed with nothing to roll back to; the new release was left running"
+	case protocol.OutcomeRollbackFailed:
+		return "ROLLBACK FAILED, production needs attention"
+	case protocol.OutcomeUncommitted:
+		return "the new release is running but the agent couldn't record it"
+	case protocol.OutcomeRefused:
+		return "refused the request, nothing was changed"
+	}
+	return string(o)
+}
+
+// request sends req and reads the agent's Result, which it records in the
+// run's result. Anything but a successful outcome is an *AgentError.
+func (p *Pipeline) request(ctx context.Context, cfg *config.Config, req *protocol.Request, open protocol.Opener) error {
+	out, callErr := p.sendRequest(ctx, cfg, req, open)
+	res, err := protocol.ParseResult(out)
+	if err != nil {
+		if callErr == nil {
+			callErr = err
+		}
+		return &AgentError{Err: callErr}
+	}
+	if res.RequestID != req.RequestID {
+		return &AgentError{Err: fmt.Errorf("the agent answered request %q, not %q", res.RequestID, req.RequestID)}
+	}
+	p.res.Agent = res
+	p.opts.Logger.Printf("[%s] agent: %s (phase %s, %.1fs)", req.Operation, res.Outcome, orDash(string(res.PhaseReached)), res.DurationSeconds)
+	for _, c := range res.Components {
+		if c.Changed {
+			p.opts.Logger.Printf("[%s]   %s: %s -> %s, running %s", req.Operation, c.Name, label(c.From), label(c.To), label(c.Running))
+		}
+	}
+	if res.Outcome.Succeeded() {
+		return nil
+	}
+	return &AgentError{Result: res, Err: callErr}
+}
+
+func label(r *protocol.Release) string {
+	if r == nil {
+		return "-"
+	}
+	return r.Label()
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }
 
 // composeBundlePath is where a deploy's compose file goes in the bundle.
@@ -200,10 +282,6 @@ func (p *Pipeline) callAgent(ctx context.Context, cfg *config.Config, tag, shown
 	if err != nil && errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 		err = &timeoutError{after: timeout}
 	}
-	// Until the agent answers with a Result, everything it printed is log.
-	if len(out) > 0 {
-		p.opts.Logger.Writer().Write(out)
-	}
 	return out, err
 }
 
@@ -232,7 +310,7 @@ func (p *Pipeline) rollback(ctx context.Context, cfg *config.Config) error {
 	case len(cfg.Images) > 0:
 		req.Kind = protocol.KindImages
 	}
-	if _, err := p.sendRequest(ctx, cfg, req, nil); err != nil {
+	if err := p.request(ctx, cfg, req, nil); err != nil {
 		return stageErr(KindRollback, target, err, "rollback on %s failed: %v", target, err)
 	}
 	return nil

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/signal"
@@ -11,6 +12,7 @@ import (
 
 	"j-cicd/internal/agent"
 	"j-cicd/internal/cli"
+	"j-cicd/internal/execx"
 	"j-cicd/internal/protocol"
 )
 
@@ -35,7 +37,7 @@ func cmdDeploy(ctx context.Context, inv *invocation, _ *noOpts) error {
 	if err != nil {
 		return err
 	}
-	a := agent.New(cfg, agent.Options{})
+	a := newAgent(cfg)
 	proj, err := cfg.Project(inv.Args[0])
 	if err != nil {
 		return err
@@ -54,22 +56,47 @@ func cmdDeploy(ctx context.Context, inv *invocation, _ *noOpts) error {
 	return nil
 }
 
-// cmdRequest carries out the request bundle on stdin: what j-cicd sends
-// for every deploy and rollback.
+// cmdRequest carries out the request bundle on stdin (what j-cicd sends
+// for every deploy and rollback) and writes its Result to stdout as one
+// JSON object; everything else, the agent's log and the output of docker
+// and check:, goes to stderr. The exit status follows the outcome.
 func cmdRequest(ctx context.Context, inv *invocation, _ *noOpts) error {
 	b, err := protocol.ReadBundle(os.Stdin)
 	if err != nil {
-		return cli.UsageError(fmt.Errorf("refused the request: %w", err))
+		var req *protocol.Request
+		if b != nil {
+			req = b.Request()
+		}
+		return writeResult(inv, protocol.Refused(req, fmt.Errorf("refused the request: %w", err)), cli.ExitUsage)
 	}
 	cfg, err := loadConfig(inv.configPath())
 	if err != nil {
+		return writeResult(inv, protocol.Refused(b.Request(), err), cli.ExitConfig)
+	}
+	res := newAgent(cfg).Serve(ctx, b)
+	return writeResult(inv, res, res.Outcome.ExitCode())
+}
+
+// writeResult prints res and returns the error that exits with code.
+func writeResult(inv *invocation, res *protocol.Result, code int) error {
+	data, err := json.Marshal(res)
+	if err != nil {
 		return err
 	}
-	a := agent.New(cfg, agent.Options{})
-	if err := a.Do(ctx, b); err != nil {
-		return fmt.Errorf("%s failed: %w", b.Request().Operation, err)
+	if _, err := fmt.Fprintf(inv.Stdout, "%s\n", data); err != nil {
+		return err
 	}
-	return nil
+	if code == 0 {
+		return nil
+	}
+	return &cli.ExitError{Code: code, Err: fmt.Errorf("%s %s: %s", res.Operation, res.Outcome, res.Error)}
+}
+
+// newAgent is the agent for cfg. Commands it runs (docker, compose,
+// check:) write to stderr, never to the agent's stdout, which carries
+// only data (a Result, a Hello).
+func newAgent(cfg *agent.Config) *agent.Agent {
+	return agent.New(cfg, agent.Options{Runner: execx.ExecRunner{Stdout: os.Stderr}})
 }
 
 // cmdCancel stops a request in progress, which rolls it back: what j-cicd
@@ -80,7 +107,7 @@ func cmdCancel(_ context.Context, inv *invocation, _ *noOpts) error {
 		return err
 	}
 	project, id := inv.Args[0], inv.Args[1]
-	running, err := agent.New(cfg, agent.Options{}).Cancel(project, id)
+	running, err := newAgent(cfg).Cancel(project, id)
 	if err != nil {
 		return err
 	}
@@ -97,7 +124,7 @@ func cmdRollback(ctx context.Context, inv *invocation, _ *noOpts) error {
 	if err != nil {
 		return err
 	}
-	a := agent.New(cfg, agent.Options{})
+	a := newAgent(cfg)
 	if err := a.Rollback(ctx, inv.Args[0]); err != nil {
 		return fmt.Errorf("rollback failed: %w", err)
 	}

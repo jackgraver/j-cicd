@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"os"
@@ -302,5 +303,56 @@ func TestCancelledDeployAsksTheAgentToStop(t *testing.T) {
 	}
 	if got := runner.agent.Cancels; len(got) != 1 || got[0] != "'demo' 'run-7'" {
 		t.Errorf("cancels = %q", got)
+	}
+}
+
+// The agent's Result, not its exit status, decides how the deploy ended,
+// and is kept in the run's result.
+func TestDeployReadsTheAgentsResult(t *testing.T) {
+	for _, tc := range []struct {
+		outcome protocol.Outcome
+		ok      bool
+		want    string
+	}{
+		{protocol.OutcomeCommitted, true, ""},
+		{protocol.OutcomeNothingToDo, true, ""},
+		{protocol.OutcomeRolledBack, false, "rolled back to the previous release"},
+		{protocol.OutcomeRollbackFailed, false, "ROLLBACK FAILED, production needs attention"},
+		{protocol.OutcomeAborted, false, "nothing was changed"},
+	} {
+		t.Run(string(tc.outcome), func(t *testing.T) {
+			runner := &fakeRunner{}
+			runner.agent.Outcome, runner.agent.Error = tc.outcome, "backend unhealthy"
+			cfg := deployConfig(t, &config.Deploy{Host: "vps"})
+			p := New("/proj", Options{Push: true, Deploy: true, Revision: rev, Runner: runner, Logger: log.New(io.Discard, "", 0)})
+			res, err := p.Run(context.Background(), cfg)
+			if tc.ok {
+				if err != nil || !res.Deployed {
+					t.Fatalf("err = %v, deployed %v", err, res.Deployed)
+				}
+			} else {
+				var ae *AgentError
+				if !errors.As(err, &ae) || ae.Result == nil || ae.Result.Outcome != tc.outcome || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "backend unhealthy") {
+					t.Fatalf("err = %v", err)
+				}
+			}
+			if res.Agent == nil || res.Agent.Outcome != tc.outcome {
+				t.Errorf("Agent = %+v", res.Agent)
+			}
+		})
+	}
+}
+
+func TestDeployWithNoResultIsUnknown(t *testing.T) {
+	runner := &fakeRunner{}
+	runner.agent.NoResult = true
+	cfg := deployConfig(t, &config.Deploy{Host: "vps"})
+	res, err := New("/proj", Options{Push: true, Deploy: true, Revision: rev, Runner: runner, Logger: log.New(io.Discard, "", 0)}).Run(context.Background(), cfg)
+	var ae *AgentError
+	if !errors.As(err, &ae) || ae.Result != nil || !strings.Contains(err.Error(), "outcome is unknown") {
+		t.Fatalf("err = %v", err)
+	}
+	if res.Deployed || res.Agent != nil {
+		t.Errorf("result = %+v", res)
 	}
 }

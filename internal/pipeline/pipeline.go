@@ -15,6 +15,7 @@ import (
 
 	"j-cicd/internal/config"
 	"j-cicd/internal/execx"
+	"j-cicd/internal/protocol"
 )
 
 // DefaultTimeout bounds a single step or docker command when the project's
@@ -98,6 +99,9 @@ type Result struct {
 	Artifacts []ArtifactResult
 	// Deployed reports whether the deploy stage completed.
 	Deployed bool
+	// Agent is the agent's answer to the run's deploy or rollback, nil if
+	// there was none (or no answer arrived).
+	Agent *protocol.Result
 	// Verified are the post-deploy checks that passed, in order.
 	Verified []VerifyResult
 	// Stages are the stages begun, in order, with their outcomes. With a

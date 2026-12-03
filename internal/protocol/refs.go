@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var (
@@ -101,6 +102,10 @@ type Release struct {
 	// sha256:<hex> for a compose file.
 	Ref string `json:"ref"`
 	Tag string `json:"tag,omitempty"`
+	// Since is when it became current, and Origin how ("deployed", or
+	// "adopted" from disk), where the agent records them.
+	Since  time.Time `json:"since,omitzero"`
+	Origin string    `json:"origin,omitempty"`
 }
 
 // Label names r for humans: its tag plus the short digest it resolved

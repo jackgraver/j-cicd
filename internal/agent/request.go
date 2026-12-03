@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,41 +20,82 @@ import (
 // what Deploy, DeployFiles and Rollback's internals take. Refs are parsed
 // by internal/protocol here, not by the regexes in agent.go and files.go.
 
-// Do carries out a request read from a bundle: a deploy, whose payload
+// Serve carries out a request read from a bundle, a deploy, whose payload
 // (compose file, artifacts) is received from b under the project's lock,
-// or a rollback.
-func (a *Agent) Do(ctx context.Context, b *protocol.BundleReader) error {
+// or a rollback, and returns its Result.
+//
+// Until the deploy engine (ADR 0001, j-cicd-3) reports its phase and
+// outcome directly, they are derived here from the error the deploy code
+// returns, and the components from the state file before and after.
+func (a *Agent) Serve(ctx context.Context, b *protocol.BundleReader) *protocol.Result {
+	start := a.now()
 	req := b.Request()
+	var before *State
+	err := a.do(ctx, req, b, func(st *State) { before = st.clone() })
+	res := a.resultOf(req, err, before)
+	res.Started, res.Finished = start.UTC(), a.now().UTC()
+	res.Duration(res.Finished.Sub(res.Started))
+	if err != nil {
+		res.Error = err.Error()
+	}
+	return res
+}
+
+// refusal is a request refused before anything was locked or touched.
+type refusal struct{ error }
+
+func (r refusal) Unwrap() error { return r.error }
+
+// do is Serve's body. snap is called with the project's state as the
+// operation starts from it.
+func (a *Agent) do(ctx context.Context, req *protocol.Request, b *protocol.BundleReader, snap func(*State)) error {
 	proj, err := a.cfg.Project(req.Project)
 	if err != nil {
-		return err
+		return refusal{err}
 	}
-	kind := protocol.KindImages
-	if proj.IsFiles() {
-		kind = protocol.KindFiles
-	}
+	kind := projectKind(proj)
 	if req.Kind != "" && req.Kind != kind {
-		return fmt.Errorf("project %q deploys %s, but the request sends %s (check .cicd.yaml's images:/artifacts: against the agent config)", proj.Name, kind, req.Kind)
+		return refusal{fmt.Errorf("project %q deploys %s, but the request sends %s (check .cicd.yaml's images:/artifacts: against the agent config)", proj.Name, kind, req.Kind)}
+	}
+	var (
+		releases []release
+		rels     []fileRelease
+		compose  []byte
+	)
+	switch {
+	case req.Operation == protocol.OpRollback:
+	case req.Operation != protocol.OpDeploy:
+		return refusal{fmt.Errorf("unknown operation %q", req.Operation)}
+	case kind == protocol.KindFiles:
+		if rels, err = proj.fileReleases(req); err != nil {
+			return refusal{err}
+		}
+	default:
+		if releases, err = proj.imageReleases(req); err != nil {
+			return refusal{err}
+		}
+		if compose, err = readCompose(req, b); err != nil {
+			return refusal{fmt.Errorf("receiving the compose file: %w", err)}
+		}
 	}
 	a.log.Printf("request %s: %s %s (from j-cicd %s)", req.RequestID, req.Operation, proj.Name, orUnknown(req.ClientVersion))
 	untrack, err := a.track(proj.Name, req.RequestID)
 	if err != nil {
-		return fmt.Errorf("recording the request: %w", err)
+		return fmt.Errorf("recording the request: %w (nothing was changed)", err)
 	}
 	defer untrack()
-	switch req.Operation {
-	case protocol.OpRollback:
+
+	if req.Operation == protocol.OpRollback {
+		// Rollback takes the lock itself; the state read here is what it
+		// starts from unless another deploy gets in first.
+		if st, err := LoadState(a.cfg.StateDir, proj.Name); err == nil {
+			snap(st)
+		}
 		return a.Rollback(ctx, proj.Name)
-	case protocol.OpDeploy:
-	default:
-		return fmt.Errorf("unknown operation %q", req.Operation)
 	}
 	if kind == protocol.KindFiles {
-		rels, err := proj.fileReleases(req)
-		if err != nil {
-			return err
-		}
 		return a.locked(ctx, proj, func(st *State) error {
+			snap(st)
 			// Under the lock: pruning after another deploy can't then
 			// delete what this one just received.
 			if err := a.receiveBundle(proj, rels, req, b); err != nil {
@@ -63,23 +105,218 @@ func (a *Agent) Do(ctx context.Context, b *protocol.BundleReader) error {
 			return a.deployFiles(ctx, proj, st, rels)
 		})
 	}
-	releases, err := proj.imageReleases(req)
-	if err != nil {
-		return err
-	}
-	compose, err := readCompose(req, b)
-	if err != nil {
-		return fmt.Errorf("receiving the compose file: %w (nothing was changed)", err)
-	}
 	return a.locked(ctx, proj, func(st *State) error {
+		snap(st)
 		target := st.composeCurrent()
 		if compose != nil {
 			if target, err = storeCompose(a.cfg.StateDir, proj.Name, compose); err != nil {
-				return fmt.Errorf("storing the compose file: %w", err)
+				return fmt.Errorf("storing the compose file: %w (nothing was changed)", err)
 			}
 		}
 		return a.deploy(ctx, proj, st, releases, target)
 	})
+}
+
+func projectKind(p *Project) protocol.Kind {
+	if p.IsFiles() {
+		return protocol.KindFiles
+	}
+	return protocol.KindImages
+}
+
+// clone is a deep copy of s.
+func (s *State) clone() *State {
+	data, err := json.Marshal(s)
+	c := &State{Services: map[string]*ServiceState{}}
+	if err == nil {
+		_ = json.Unmarshal(data, c)
+	}
+	if c.Services == nil {
+		c.Services = map[string]*ServiceState{}
+	}
+	return c
+}
+
+// outcomeOf classifies how the deploy code ended, from its error. The
+// deploy code ends every path that changed something live with one of a
+// few fixed phrases, so any other error stopped it before that.
+func outcomeOf(err error) (outcome protocol.Outcome, reached, failed protocol.Phase) {
+	if err == nil {
+		return protocol.OutcomeCommitted, protocol.PhaseHealthy, ""
+	}
+	var ref refusal
+	if errors.As(err, &ref) {
+		return protocol.OutcomeRefused, "", ""
+	}
+	msg := err.Error()
+	const rbFailed = "ROLLBACK FAILED, needs attention: "
+	switch {
+	case strings.Contains(msg, rbFailed):
+		// A rollback with nothing to go back to (a first deploy) is
+		// reported the same way; alone, it is a failure in place.
+		rest := msg[strings.Index(msg, rbFailed)+len(rbFailed):]
+		if strings.HasPrefix(rest, "no previous release of ") && !strings.Contains(rest, "\n") && strings.HasSuffix(rest, "the failed release was left in place") {
+			return protocol.OutcomeFailedInPlace, protocol.PhaseRollingBack, protocol.PhaseApplying
+		}
+		return protocol.OutcomeRollbackFailed, protocol.PhaseRollbackFailed, protocol.PhaseApplying
+	case strings.Contains(msg, "(rolled back to the previous release)"):
+		return protocol.OutcomeRolledBack, protocol.PhaseRollingBack, protocol.PhaseApplying
+	case strings.Contains(msg, "deploy succeeded but recording it failed"):
+		return protocol.OutcomeUncommitted, protocol.PhaseHealthy, protocol.PhaseHealthy
+	case errors.Is(err, errRestored):
+		return protocol.OutcomeAborted, protocol.PhaseApplying, protocol.PhaseApplying
+	case strings.Contains(msg, "pre_swap failed"):
+		return protocol.OutcomeAborted, protocol.PhasePreDeployed, protocol.PhasePreDeployed
+	case strings.Contains(msg, "pre_deploy failed"):
+		return protocol.OutcomeAborted, protocol.PhaseStaged, protocol.PhaseStaged
+	}
+	return protocol.OutcomeAborted, protocol.PhaseReceived, protocol.PhaseReceived
+}
+
+// resultOf builds the Result of req, which ended with err, from the state
+// the operation started from (before; nil if it never got that far) and
+// the state it left.
+func (a *Agent) resultOf(req *protocol.Request, err error, before *State) *protocol.Result {
+	outcome, reached, failed := outcomeOf(err)
+	res := &protocol.Result{
+		Protocol: protocol.Version, RequestID: req.RequestID, Operation: req.Operation, Project: req.Project,
+		Kind: req.Kind, Revision: req.Revision,
+		Outcome: outcome, PhaseReached: reached, FailedPhase: failed, Components: []protocol.Component{},
+	}
+	proj, perr := a.cfg.Project(req.Project)
+	if perr == nil {
+		res.Kind = projectKind(proj)
+	}
+	if perr != nil || outcome == protocol.OutcomeRefused || before == nil {
+		return res
+	}
+	after, lerr := LoadState(a.cfg.StateDir, proj.Name)
+	if lerr != nil {
+		after = before
+	}
+	requested := map[string]protocol.Release{}
+	if req.Operation == protocol.OpDeploy {
+		if rs, err := proj.imageReleases(req); err == nil {
+			for _, r := range rs {
+				requested[r.svc.Name] = protocol.Release{Ref: r.ref, Tag: r.tag}
+			}
+		}
+		if rs, err := proj.fileReleases(req); err == nil {
+			for _, r := range rs {
+				requested[r.file.Name] = protocol.Release{Ref: r.ref(), Tag: r.rev}
+			}
+		}
+	}
+	anyChanged := false
+	for _, name := range componentNames(proj) {
+		c, ok := component(name, before.Services[name], after.Services[name], requested, outcome)
+		if !ok {
+			continue
+		}
+		anyChanged = anyChanged || (c.From == nil) != (c.Running == nil) || c.From != nil && c.Running != nil && c.From.Ref != c.Running.Ref
+		res.Components = append(res.Components, c)
+	}
+	if c, ok := composeComponent(before.Compose, after.Compose); ok {
+		anyChanged = true
+		res.Components = append(res.Components, c)
+	}
+	if outcome == protocol.OutcomeCommitted && !anyChanged {
+		res.Outcome, res.PhaseReached = protocol.OutcomeNothingToDo, protocol.PhaseStaged
+		for i := range res.Components {
+			res.Components[i].Changed = false
+		}
+	}
+	return res
+}
+
+func componentNames(p *Project) []string {
+	var names []string
+	for _, s := range p.Services {
+		names = append(names, s.Name)
+	}
+	for _, f := range p.Files {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+// component is one service's or file's part in an operation, from its
+// state before and after, and false if the operation didn't concern it.
+func component(name string, before, after *ServiceState, requested map[string]protocol.Release, outcome protocol.Outcome) (protocol.Component, bool) {
+	if before == nil {
+		before = &ServiceState{}
+	}
+	if after == nil {
+		after = &ServiceState{}
+	}
+	want, isRequested := requested[name]
+	touched := !after.LastDeploy.Equal(before.LastDeploy)
+	if !isRequested && !touched {
+		return protocol.Component{}, false
+	}
+	c := protocol.Component{Name: name, From: releaseOf(name, before.Current, before.CurrentTag)}
+	switch {
+	case after.Current != before.Current:
+		c.To = releaseOf(name, after.Current, after.CurrentTag)
+	case touched && after.LastAttempt != "":
+		c.To = &protocol.Release{Ref: after.LastAttempt, Tag: tagOf(after.LastAttempt, want)}
+	case isRequested:
+		c.To = &want
+	}
+	c.Changed = touched && outcome != protocol.OutcomeAborted
+	switch outcome {
+	case protocol.OutcomeRollbackFailed:
+		// Nothing can be said about what runs.
+	case protocol.OutcomeFailedInPlace, protocol.OutcomeUncommitted:
+		c.Running = c.To
+	default:
+		c.Running = releaseOf(name, after.Current, after.CurrentTag)
+	}
+	return c, true
+}
+
+// releaseOf is a recorded release as the protocol names it: an image by
+// its repo@sha256:..., a file (recorded as sha256:<hex>) as
+// name@sha256:<hex>. Nil for none.
+func releaseOf(name, current, tag string) *protocol.Release {
+	if current == "" {
+		return nil
+	}
+	if strings.HasPrefix(current, "sha256:") {
+		current = name + "@" + current
+	}
+	return &protocol.Release{Ref: current, Tag: tag}
+}
+
+// tagOf is the tag of an attempted ref: its own if it was sent as
+// repo:tag, else the one requested.
+func tagOf(ref string, want protocol.Release) string {
+	if r, err := protocol.ParseImageRef(ref); err == nil && r.Tag != "" {
+		return r.Tag
+	}
+	return want.Tag
+}
+
+// composeComponent is the compose file's part in an operation, and false
+// if it didn't change.
+func composeComponent(before, after *ComposeState) (protocol.Component, bool) {
+	cur := func(c *ComposeState) string {
+		if c == nil {
+			return ""
+		}
+		return c.Current
+	}
+	from, to := cur(before), cur(after)
+	if from == to {
+		return protocol.Component{}, false
+	}
+	rel := func(h string) *protocol.Release {
+		if h == "" {
+			return &protocol.Release{Ref: "configured"}
+		}
+		return &protocol.Release{Ref: "sha256:" + h}
+	}
+	return protocol.Component{Name: protocol.ComposeFileComponent, Changed: true, From: rel(from), To: rel(to), Running: rel(to)}, true
 }
 
 // imageReleases maps each image of req to the service that runs its

@@ -28,6 +28,9 @@ type Operation string
 const (
 	OpDeploy   Operation = "deploy"
 	OpRollback Operation = "rollback"
+	// OpRecover resolves an interrupted operation and nothing else (the
+	// agent's own `recover`; never sent by j-cicd).
+	OpRecover Operation = "recover"
 )
 
 // Phase is how far an operation got: the phases of the agent's journal
