@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -86,7 +87,9 @@ func (f *fakeRunner) Run(ctx context.Context, dir, name string, args ...string) 
 func (f *fakeRunner) Output(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	if name == "docker" && len(args) > 1 && args[0] == "image" && args[1] == "inspect" {
 		repo, _, _ := strings.Cut(args[len(args)-1], ":")
+		f.mu.Lock()
 		f.inspected = append(f.inspected, args[len(args)-1])
+		f.mu.Unlock()
 		return []byte(repo + "@sha256:" + strings.Repeat("ab", 32) + "\n"), nil
 	}
 	return nil, f.Run(ctx, dir, name, args...)
@@ -191,14 +194,35 @@ func TestRunPushesEveryTagOfEveryImage(t *testing.T) {
 	if _, err := testPipeline("/proj", runner, true).Run(context.Background(), cfg); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	assertCalls(t, runner.calls, []string{
-		dockerCheck,
+	// The images are built and pushed alongside each other, so only each
+	// image's own commands are in a fixed order.
+	if len(runner.calls) != 6 || runner.calls[0] != dockerCheck {
+		t.Fatalf("commands = %q", runner.calls)
+	}
+	assertSubsequence(t, runner.calls, []string{
 		"docker build -f /proj/backend/Dockerfile -t example.com/be:latest -t example.com/be:abc123 /proj/backend",
 		"docker push example.com/be:latest",
 		"docker push example.com/be:abc123",
+	})
+	assertSubsequence(t, runner.calls, []string{
 		"docker build -f /proj/frontend/Dockerfile -t example.com/fe:latest /proj/frontend",
 		"docker push example.com/fe:latest",
 	})
+}
+
+// assertSubsequence checks that want appear in got in this order (with
+// anything else between them).
+func assertSubsequence(t *testing.T, got, want []string) {
+	t.Helper()
+	i := 0
+	for _, g := range got {
+		if i < len(want) && g == want[i] {
+			i++
+		}
+	}
+	if i != len(want) {
+		t.Errorf("commands %q\nlack %q in this order (found the first %d)", got, want, i)
+	}
 }
 
 func TestRunBuildFailureSkipsPush(t *testing.T) {
@@ -318,9 +342,15 @@ func TestRunProgressLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "• step test\n• building image backend\n• pushing image backend\n• building image frontend\n• pushing image frontend\n• deploying to vps\n"
-	if progress.String() != want {
-		t.Errorf("progress:\n got %q\nwant %q", progress.String(), want)
+	// Builds start together, in config order; the pushes finish in any
+	// order, and the deploy waits for both.
+	lines := strings.Split(strings.TrimSuffix(progress.String(), "\n"), "\n")
+	pushes := lines[3:5]
+	slices.Sort(pushes)
+	got := strings.Join(append(lines[:3:3], append(pushes, lines[5:]...)...), "\n")
+	want := "• step test\n• building image backend\n• building image frontend\n• pushing image backend\n• pushing image frontend\n• deploying to vps"
+	if len(lines) != 6 || got != want {
+		t.Errorf("progress:\n got %q\nwant (pushes in either order) %q", progress.String(), want)
 	}
 	if !res.Deployed {
 		t.Error("Deployed = false after a deploy")

@@ -52,6 +52,11 @@ func (g *groupRunner) Run(ctx context.Context, dir, name string, args ...string)
 }
 
 func (g *groupRunner) Output(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	if name == "docker" && len(args) > 1 && args[0] == "image" && args[1] == "inspect" {
+		// Reading back a pushed digest: answered, and not a command of its own.
+		repo, _, _ := strings.Cut(args[len(args)-1], ":")
+		return []byte(repo + "@sha256:" + strings.Repeat("cd", 32) + "\n"), nil
+	}
 	return nil, g.Run(ctx, dir, name, args...)
 }
 
