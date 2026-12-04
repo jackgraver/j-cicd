@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -28,6 +29,43 @@ type PlanStep struct {
 	Name string `json:"name"`
 	Run  string `json:"run"`
 	Dir  string `json:"dir,omitempty"`
+	// Group is the step's group: (consecutive steps with the same one run
+	// at the same time).
+	Group string `json:"group,omitempty"`
+}
+
+// PlanSteps are cfg's steps as a plan lists them.
+func PlanSteps(cfg *config.Config) []PlanStep {
+	var steps []PlanStep
+	for _, s := range cfg.Steps {
+		steps = append(steps, PlanStep{Name: s.Name, Run: s.Run, Dir: s.Dir, Group: s.Group})
+	}
+	return steps
+}
+
+// DescribeSteps is the plan's text lines for steps, one per step
+// ("step 2:  vet: go vet ./..."), marking the steps that run at the same
+// time.
+func DescribeSteps(steps []PlanStep) []string {
+	var lines []string
+	for i, s := range steps {
+		line := fmt.Sprintf("step %d:  %s: %s", i+1, s.Name, s.Run)
+		if s.Group != "" {
+			n := 0
+			for _, o := range steps {
+				if o.Group == s.Group {
+					n++
+				}
+			}
+			if n > 1 {
+				line += fmt.Sprintf("  [parallel group %s: runs alongside the other %d]", s.Group, n-1)
+			} else {
+				line += fmt.Sprintf("  [group %s: the only step in it, so it runs alone]", s.Group)
+			}
+		}
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 // PlanImage is one image build.
@@ -64,9 +102,7 @@ type PlanDeploy struct {
 // Plan describes what Run(cfg) would do with the pipeline's options.
 func (p *Pipeline) Plan(cfg *config.Config) Plan {
 	var plan Plan
-	for _, s := range cfg.Steps {
-		plan.Steps = append(plan.Steps, PlanStep{Name: s.Name, Run: s.Run, Dir: s.Dir})
-	}
+	plan.Steps = PlanSteps(cfg)
 	for _, img := range cfg.Images {
 		plan.Images = append(plan.Images, PlanImage{
 			Name: img.Label(), Repository: img.Repository, Tags: img.Tags,

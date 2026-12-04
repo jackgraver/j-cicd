@@ -82,9 +82,7 @@ func PlanMerge(ctx context.Context, t Target, number int, method string, deploy 
 		p.Problems = append(p.Problems, err.Error())
 		return p, nil
 	}
-	for _, s := range cfg.Steps {
-		p.Steps = append(p.Steps, pipeline.PlanStep{Name: s.Name, Run: s.Run, Dir: s.Dir})
-	}
+	p.Steps = append(p.Steps, pipeline.PlanSteps(cfg)...)
 	if len(p.Steps) == 0 {
 		p.Problems = append(p.Problems, "the merged config has no steps:, so nothing would be tested before merging")
 	}
@@ -107,8 +105,8 @@ func (p *MergePlan) Describe() string {
 	if p.MergesCleanly {
 		fmt.Fprintf(&b, "  merge:   merges cleanly; the steps run on the merge result in a clean checkout\n")
 	}
-	for i, s := range p.Steps {
-		fmt.Fprintf(&b, "  step %d:  %s: %s\n", i+1, s.Name, s.Run)
+	for _, line := range pipeline.DescribeSteps(p.Steps) {
+		fmt.Fprintf(&b, "  %s\n", line)
 	}
 	if len(p.Problems) == 0 {
 		fmt.Fprintf(&b, "  then:    if they pass and %s hasn't moved, GitHub merges it (%s, pinned to head %s)\n", p.Base, p.Method, short(p.Head))

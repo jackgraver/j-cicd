@@ -89,15 +89,46 @@ func record(ctx context.Context, st *store.Store, r store.Run, opts Options, wha
 	// alike), because `logs --stage` and a failure's tail rely on them. A
 	// stage that prints no progress line still gets one and still starts a
 	// fresh tail, so the tail never shows an earlier stage's output.
+	//
+	// A stage that runs alongside others (a step group) writes its output
+	// to a buffer of its own instead, and it reaches the log, the echo and
+	// the tail only when the stage ends: marker and output as one block,
+	// so the log still reads one stage at a time. The tracker calls these
+	// hooks one at a time.
 	tracker := &pipeline.StageTracker{}
-	tracker.OnBegin = func(kind, name string) {
-		tail.reset()
-		runlog.WriteStageMarker(h.Log, kind, name)
-		// Saved now, not only when the run ends, so history and the
-		// dashboard show a running run's progress (and a killed run where
-		// it stopped).
+	// Saved as stages begin and end, not only when the run ends, so history
+	// and the dashboard show a running run's progress (and a killed run
+	// where it stopped).
+	saveStages := func() {
 		h.Run.Stages = runStages(tracker.Stages())
 		_ = h.Save() // progress only: the final record is written by Finish
+	}
+	// failedBlock is whether a concurrent stage's failure has taken the
+	// tail: only the first failed stage's output may be the tail, not a
+	// sibling that was cancelled because of it.
+	failedBlock := false
+	tracker.OnBegin = func(kind, name string, concurrent bool) {
+		if !concurrent {
+			tail.reset()
+			failedBlock = false
+			runlog.WriteStageMarker(h.Log, kind, name)
+		}
+		saveStages()
+	}
+	tracker.OnEnd = func(e pipeline.StageEnd) {
+		runlog.WriteStageMarker(h.Log, e.Kind, e.Name)
+		block := e.Log
+		if len(block) > 0 && block[len(block)-1] != '\n' {
+			// The next marker must start a line of its own.
+			block = append(block, '\n')
+		}
+		_, _ = logOut.Write(block)
+		if e.Err != nil && !failedBlock {
+			failedBlock = true
+			tail.reset()
+			_, _ = tail.Write(e.Output)
+		}
+		saveStages()
 	}
 	env := &runEnv{out: cmdOut, log: logger, progress: progress, run: &h.Run, stages: progress, tracker: tracker, detail: tail}
 	runErr := fn(env)

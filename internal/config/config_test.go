@@ -404,3 +404,84 @@ func TestLoadRemote(t *testing.T) {
 		}
 	}
 }
+
+func TestStepGroups(t *testing.T) {
+	cfg := loadOK(t, `
+name: demo
+steps:
+  - name: stamp
+    run: ./stamp
+  - name: vet
+    group: checks
+    run: go vet ./...
+  - name: e2e
+    group: checks
+    run: ./e2e
+  - name: lone
+    group: solo
+    run: ./lone
+  - name: last
+    run: ./last
+  - name: again
+    run: ./again
+`, "")
+	var got []string
+	for _, g := range cfg.StepGroups() {
+		var names []string
+		for _, s := range g {
+			names = append(names, s.Name)
+		}
+		got = append(got, strings.Join(names, "+"))
+	}
+	want := "stamp|vet+e2e|lone|last|again"
+	if strings.Join(got, "|") != want {
+		t.Errorf("groups = %s, want %s", strings.Join(got, "|"), want)
+	}
+	// The groups are views of Steps, not copies.
+	if &cfg.StepGroups()[1][0] != &cfg.Steps[1] {
+		t.Error("a group should be a subslice of Steps")
+	}
+}
+
+func TestStepGroupsWithoutGroupsIsOnePerStep(t *testing.T) {
+	cfg := loadOK(t, "name: demo\nsteps:\n  - run: a\n  - run: b\n", "")
+	if g := cfg.StepGroups(); len(g) != 2 || len(g[0]) != 1 || len(g[1]) != 1 {
+		t.Errorf("groups = %v, want one per step", g)
+	}
+}
+
+func TestLoadRejectsBadGroups(t *testing.T) {
+	for _, tc := range []struct{ name, steps, want string }{
+		{"split group", `
+  - {name: a, group: g, run: a}
+  - {name: b, run: b}
+  - {name: c, group: g, run: c}`, `steps[2] (c): group "g" is split by other steps`},
+		{"split by another group", `
+  - {name: a, group: g, run: a}
+  - {name: b, group: h, run: b}
+  - {name: c, group: g, run: c}`, `steps[2] (c): group "g" is split`},
+		{"duplicate name", `
+  - {name: test, group: g, run: a}
+  - {name: test, group: g, run: b}`, `group "g" has two steps named "test"`},
+		{"defaulted name collides", `
+  - {name: step 2, group: g, run: a}
+  - {group: g, run: b}`, `two steps named "step 2"`},
+		{"blank group", `
+  - {name: a, group: " ", run: a}`, "group must not be blank"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := loadErr(t, "name: demo\nsteps:"+tc.steps+"\n"); !strings.Contains(got, tc.want) {
+				t.Errorf("error = %q, want it to contain %q", got, tc.want)
+			}
+		})
+	}
+	// The same name in different groups, or outside any, is fine.
+	loadOK(t, `
+name: demo
+steps:
+  - {name: test, group: g, run: a}
+  - {name: other, group: g, run: a}
+  - {name: test, group: h, run: b}
+  - {name: test, run: c}
+`, "")
+}

@@ -3,12 +3,14 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -110,7 +112,7 @@ func TestVerifyFailureNamesTheCheckAndStagesAnnounceThemselves(t *testing.T) {
 
 	var announced []string
 	p := verifyPipeline(&fakeRunner{})
-	p.opts.Stages.OnBegin = func(kind, name string) { announced = append(announced, kind+":"+name) }
+	p.opts.Stages.OnBegin = func(kind, name string, _ bool) { announced = append(announced, kind+":"+name) }
 	res, err := p.Run(context.Background(), verifyConfig(t, srv.URL, "20ms"))
 
 	var se *StageError
@@ -150,5 +152,98 @@ func TestVerifyAttemptsGoToDetail(t *testing.T) {
 	}
 	if regexp.MustCompile(`\d{4}/\d{2}/\d{2}`).MatchString(detail.String()) {
 		t.Errorf("detail lines carry the log's timestamp:\n%s", detail.String())
+	}
+}
+
+// Concurrent stages end on their own: Begin closes only the sequential
+// stage before it, never one that runs alongside others.
+func TestTrackerConcurrentStages(t *testing.T) {
+	var tr StageTracker
+	type ended struct {
+		name, out string
+		failed    bool
+	}
+	var begun []string
+	var ends []ended
+	tr.OnBegin = func(kind, name string, concurrent bool) {
+		begun = append(begun, fmt.Sprintf("%s:%s:%v", kind, name, concurrent))
+	}
+	tr.OnEnd = func(e StageEnd) {
+		ends = append(ends, ended{e.Name, string(e.Log), e.Err != nil})
+	}
+
+	tr.Begin(KindDocker, KindDocker)
+	tr.End(nil)
+	a := tr.Start(KindStep, "a")
+	b := tr.Start(KindStep, "b")
+	fmt.Fprintln(a, "from a")
+	fmt.Fprintln(b, "from b")
+	fmt.Fprintln(b.Log(), "about b")
+	if tr.Current() != KindDocker {
+		t.Errorf("Current = %q, want the last sequential stage", tr.Current())
+	}
+	exit3 := exec.Command("sh", "-c", "exit 3").Run()
+	b.End(stageErr(KindStep, "b", exit3, "step b failed"))
+	b.End(nil) // only the first End counts
+	a.End(nil)
+
+	// A sequential stage that begins later leaves the concurrent ones alone.
+	tr.Begin(KindBuild, "img")
+	tr.End(nil)
+
+	if want := "docker-check:docker-check:false step:a:true step:b:true build:img:false"; strings.Join(begun, " ") != want {
+		t.Errorf("OnBegin calls = %v, want %s", begun, want)
+	}
+	if len(ends) != 2 || ends[0] != (ended{"b", "from b\nabout b\n", true}) || ends[1] != (ended{"a", "from a\n", false}) {
+		t.Errorf("OnEnd calls = %+v, want b (failed, its own output) then a", ends)
+	}
+	var got []string
+	for _, s := range tr.Stages() {
+		got = append(got, fmt.Sprintf("%s:%s:%d", s.Name, s.Status, s.ExitCode))
+	}
+	if want := "docker-check:ok:-1 a:ok:-1 b:failed:3 img:ok:-1"; strings.Join(got, " ") != want {
+		t.Errorf("stages = %v, want %s (in start order)", got, want)
+	}
+}
+
+// Start, End and Stages are safe to use from many goroutines (run with
+// -race), and the hooks are never called concurrently.
+func TestTrackerIsSafeForConcurrentUse(t *testing.T) {
+	var tr StageTracker
+	inHook := 0
+	check := func() {
+		inHook++
+		if inHook != 1 {
+			t.Error("hooks called concurrently")
+		}
+		_ = tr.Stages()
+		inHook--
+	}
+	tr.OnBegin = func(string, string, bool) { check() }
+	tr.OnEnd = func(StageEnd) { check() }
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s := tr.Start(KindStep, fmt.Sprint(i))
+			fmt.Fprintln(s, "line")
+			s.End(nil)
+		}()
+	}
+	wg.Wait()
+	if n := len(tr.Stages()); n != 20 {
+		t.Errorf("%d stages, want 20", n)
+	}
+}
+
+// Stages returns a copy, so a caller can't see (or race with) later changes.
+func TestTrackerStagesIsACopy(t *testing.T) {
+	var tr StageTracker
+	tr.Begin(KindStep, "a")
+	got := tr.Stages()
+	tr.End(nil)
+	if got[0].Status != StageRunning {
+		t.Errorf("copy changed to %q", got[0].Status)
 	}
 }

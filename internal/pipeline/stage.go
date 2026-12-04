@@ -1,9 +1,12 @@
 package pipeline
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
+	"sync"
 	"time"
 )
 
@@ -88,56 +91,184 @@ func (e *timeoutError) Error() string { return fmt.Sprintf("timed out after %s",
 // a caller that runs stages of its own around a pipeline (a merge's trial
 // and GitHub merge) shares the same tracker, so every stage of a run is in
 // one list.
+//
+// Most stages are sequential (Begin): one runs at a time, and beginning the
+// next ends it. Stages that run alongside each other (a step group) are
+// started with Start and end on their own. It is safe for concurrent use,
+// and its hooks are never called concurrently.
 type StageTracker struct {
-	// OnBegin, if set, is called as each stage begins (kind is one of the
-	// Kind* constants, name the step or image or target), after the previous
-	// stage has been closed, so Stages already includes the new one. It is
-	// how a caller marks where a stage's output starts and saves progress.
-	OnBegin func(kind, name string)
-	stages  []StageResult
+	// OnBegin, if set, is called as each stage begins, sequential or
+	// concurrent (kind is one of the Kind* constants, name the step or
+	// image or target), after a sequential stage's predecessor has been
+	// closed, so Stages already includes the new one. It is how a caller
+	// marks where a stage's output starts and saves progress. A concurrent
+	// stage's output doesn't follow its OnBegin: it arrives with OnEnd.
+	OnBegin func(kind, name string, concurrent bool)
+	// OnEnd, if set, is called as each concurrent stage ends, with what
+	// was written to it (see StageEnd). Stages already shows it ended. Of
+	// a group whose stages fail, the first OnEnd with an error is the stage
+	// the run's failure names: the pipeline ends it before any sibling it
+	// cancelled.
+	OnEnd func(StageEnd)
+
+	mu     sync.Mutex
+	stages []StageResult
+	// seq is the index of the last sequential stage, if seqSet.
+	seq    int
+	seqSet bool
+	// hooks serialises OnBegin and OnEnd.
+	hooks sync.Mutex
 }
 
-// Stages returns the stages begun so far, in order.
-func (t *StageTracker) Stages() []StageResult { return t.stages }
+// Stages returns a copy of the stages begun so far, in the order they
+// began.
+func (t *StageTracker) Stages() []StageResult {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]StageResult(nil), t.stages...)
+}
 
-// Begin starts a new stage, closing the previous one as passed. Whatever
-// fails next is attributed to it until another begins.
+// Begin starts a new sequential stage, closing the previous sequential one
+// as passed (never a concurrent stage). Whatever fails next is attributed
+// to it until another begins.
 func (t *StageTracker) Begin(kind, name string) {
 	t.End(nil)
-	t.stages = append(t.stages, StageResult{Name: name, Kind: kind, Status: StageRunning, Started: time.Now(), ExitCode: -1})
-	if t.OnBegin != nil {
-		t.OnBegin(kind, name)
-	}
+	t.mu.Lock()
+	t.stages = append(t.stages, newStage(kind, name))
+	t.seq, t.seqSet = len(t.stages)-1, true
+	t.mu.Unlock()
+	t.hook(func() {
+		if t.OnBegin != nil {
+			t.OnBegin(kind, name, false)
+		}
+	})
 }
 
-// Current is the name of the stage most recently begun.
+func newStage(kind, name string) StageResult {
+	return StageResult{Name: name, Kind: kind, Status: StageRunning, Started: time.Now(), ExitCode: -1}
+}
+
+func (t *StageTracker) hook(fn func()) {
+	t.hooks.Lock()
+	defer t.hooks.Unlock()
+	fn()
+}
+
+// Current is the name of the sequential stage most recently begun.
 func (t *StageTracker) Current() string {
-	if len(t.stages) == 0 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.seqSet {
 		return ""
 	}
-	return t.stages[len(t.stages)-1].Name
+	return t.stages[t.seq].Name
 }
 
-// End ends the running stage, if there is one: failed if err is non-nil
-// (with the exit code and timeout a *StageError carries), else passed.
+// End ends the running sequential stage, if there is one: failed if err is
+// non-nil (with the exit code and timeout a *StageError carries), else
+// passed.
 func (t *StageTracker) End(err error) {
-	if len(t.stages) == 0 {
-		return
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.seqSet {
+		endStage(&t.stages[t.seq], err)
 	}
-	s := &t.stages[len(t.stages)-1]
+}
+
+// endStage records how s ended, unless it already has.
+func endStage(s *StageResult, err error) bool {
 	if s.Status != StageRunning {
-		return
+		return false
 	}
 	s.Duration = time.Since(s.Started)
 	if err == nil {
 		s.Status = StageOK
-		return
+		return true
 	}
 	s.Status = StageFailed
 	var se *StageError
 	if errors.As(err, &se) {
 		s.ExitCode, s.TimedOut = se.ExitCode, se.TimedOut
 	}
+	return true
+}
+
+// StageEnd is how a concurrent stage ended, and what it wrote.
+type StageEnd struct {
+	Kind, Name string
+	// Log is everything written to the stage, in order: its log lines and
+	// its commands' output, which the caller wants in its log as one block.
+	Log []byte
+	// Output is only what its commands wrote, the stage's own tail.
+	Output []byte
+	Err    error
+}
+
+// Stage is a stage started with Start, running alongside others. It is an
+// io.Writer for its commands' output; Log is another for lines about it.
+// Both are kept and handed to OnEnd when it ends.
+type Stage struct {
+	t          *StageTracker
+	i          int
+	kind, name string
+	mu         sync.Mutex
+	log, out   bytes.Buffer
+}
+
+// Start begins a stage that runs alongside others: it closes no other
+// stage, and other stages don't close it. End it with its End.
+func (t *StageTracker) Start(kind, name string) *Stage {
+	t.mu.Lock()
+	t.stages = append(t.stages, newStage(kind, name))
+	s := &Stage{t: t, i: len(t.stages) - 1, kind: kind, name: name}
+	t.mu.Unlock()
+	t.hook(func() {
+		if t.OnBegin != nil {
+			t.OnBegin(kind, name, true)
+		}
+	})
+	return s
+}
+
+// Write implements io.Writer, keeping p as part of the stage's output.
+func (s *Stage) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.out.Write(p)
+	return s.log.Write(p)
+}
+
+// Log returns a writer for lines about the stage that no command printed
+// (what it runs, why it stopped): they go in its log block but not in its
+// Output.
+func (s *Stage) Log() io.Writer { return stageLog{s} }
+
+type stageLog struct{ s *Stage }
+
+func (l stageLog) Write(p []byte) (int, error) {
+	l.s.mu.Lock()
+	defer l.s.mu.Unlock()
+	return l.s.log.Write(p)
+}
+
+// End ends the stage, failed if err is non-nil (as for StageTracker.End),
+// and hands its output to OnEnd. Only the first call counts.
+func (s *Stage) End(err error) {
+	s.t.mu.Lock()
+	ended := endStage(&s.t.stages[s.i], err)
+	s.t.mu.Unlock()
+	if !ended {
+		return
+	}
+	s.mu.Lock()
+	e := StageEnd{Kind: s.kind, Name: s.name, Err: err,
+		Log: bytes.Clone(s.log.Bytes()), Output: bytes.Clone(s.out.Bytes())}
+	s.mu.Unlock()
+	s.t.hook(func() {
+		if s.t.OnEnd != nil {
+			s.t.OnEnd(e)
+		}
+	})
 }
 
 func (p *Pipeline) stage(kind, name string) { p.opts.Stages.Begin(kind, name) }

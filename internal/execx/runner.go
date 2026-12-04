@@ -32,6 +32,25 @@ type InputRunner interface {
 	RunInput(ctx context.Context, stdin io.Reader, dir, name string, args ...string) error
 }
 
+// OutputRunner is a CommandRunner that can send some commands' output
+// somewhere of their own: how a stage that runs alongside others keeps its
+// output apart from theirs.
+type OutputRunner interface {
+	// WithOutput returns a runner like this one whose commands write their
+	// stdout and stderr (Output: stderr) to w.
+	WithOutput(w io.Writer) CommandRunner
+}
+
+// WithOutput returns r with its commands' output going to w, or r itself
+// if it can't redirect output (its commands then write where they always
+// do).
+func WithOutput(r CommandRunner, w io.Writer) CommandRunner {
+	if o, ok := r.(OutputRunner); ok {
+		return o.WithOutput(w)
+	}
+	return r
+}
+
 // Cmd is one command for a StreamRunner: its own streams, and how it
 // stops when its context is cancelled.
 type Cmd struct {
@@ -67,6 +86,13 @@ type ExecRunner struct {
 	Stdout, Stderr io.Writer
 	// Env is added to j-cicd's own environment for every command.
 	Env []string
+}
+
+// WithOutput implements OutputRunner: a copy of r with Stdout and Stderr
+// set to w (the same writer, so they interleave in order).
+func (r ExecRunner) WithOutput(w io.Writer) CommandRunner {
+	r.Stdout, r.Stderr = w, w
+	return r
 }
 
 // Run implements CommandRunner. Cancelling ctx (a step timeout, Ctrl-C)
