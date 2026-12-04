@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"sync"
 	"time"
@@ -103,13 +104,12 @@ type StageTracker struct {
 	// marks where a stage's output starts and saves progress. A concurrent
 	// stage's output doesn't follow its OnBegin: it arrives with OnEnd.
 	OnBegin func(kind, name string, concurrent bool)
-	// OnEnd, if set, is called as each concurrent stage ends, with
-	// everything written to the stage (its output, which the caller wants
-	// in its log as one block) and the error it ended with. Stages already
-	// shows it ended. Of a group whose stages fail, the first OnEnd with an
-	// error is the stage the run's failure names: the pipeline ends it
-	// before any sibling it cancelled.
-	OnEnd func(kind, name string, output []byte, err error)
+	// OnEnd, if set, is called as each concurrent stage ends, with what
+	// was written to it (see StageEnd). Stages already shows it ended. Of
+	// a group whose stages fail, the first OnEnd with an error is the stage
+	// the run's failure names: the pipeline ends it before any sibling it
+	// cancelled.
+	OnEnd func(StageEnd)
 
 	mu     sync.Mutex
 	stages []StageResult
@@ -193,15 +193,26 @@ func endStage(s *StageResult, err error) bool {
 	return true
 }
 
+// StageEnd is how a concurrent stage ended, and what it wrote.
+type StageEnd struct {
+	Kind, Name string
+	// Log is everything written to the stage, in order: its log lines and
+	// its commands' output, which the caller wants in its log as one block.
+	Log []byte
+	// Output is only what its commands wrote, the stage's own tail.
+	Output []byte
+	Err    error
+}
+
 // Stage is a stage started with Start, running alongside others. It is an
-// io.Writer: what is written to it is its output, handed to OnEnd as one
-// block when it ends.
+// io.Writer for its commands' output; Log is another for lines about it.
+// Both are kept and handed to OnEnd when it ends.
 type Stage struct {
 	t          *StageTracker
 	i          int
 	kind, name string
 	mu         sync.Mutex
-	out        bytes.Buffer
+	log, out   bytes.Buffer
 }
 
 // Start begins a stage that runs alongside others: it closes no other
@@ -223,7 +234,21 @@ func (t *StageTracker) Start(kind, name string) *Stage {
 func (s *Stage) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.out.Write(p)
+	s.out.Write(p)
+	return s.log.Write(p)
+}
+
+// Log returns a writer for lines about the stage that no command printed
+// (what it runs, why it stopped): they go in its log block but not in its
+// Output.
+func (s *Stage) Log() io.Writer { return stageLog{s} }
+
+type stageLog struct{ s *Stage }
+
+func (l stageLog) Write(p []byte) (int, error) {
+	l.s.mu.Lock()
+	defer l.s.mu.Unlock()
+	return l.s.log.Write(p)
 }
 
 // End ends the stage, failed if err is non-nil (as for StageTracker.End),
@@ -236,11 +261,12 @@ func (s *Stage) End(err error) {
 		return
 	}
 	s.mu.Lock()
-	out := append([]byte(nil), s.out.Bytes()...)
+	e := StageEnd{Kind: s.kind, Name: s.name, Err: err,
+		Log: bytes.Clone(s.log.Bytes()), Output: bytes.Clone(s.out.Bytes())}
 	s.mu.Unlock()
 	s.t.hook(func() {
 		if s.t.OnEnd != nil {
-			s.t.OnEnd(s.kind, s.name, out, err)
+			s.t.OnEnd(e)
 		}
 	})
 }

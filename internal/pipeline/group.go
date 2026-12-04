@@ -48,7 +48,7 @@ func (p *Pipeline) runGroup(ctx context.Context, cfg *config.Config, group []con
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			logger := log.New(st, p.opts.Logger.Prefix(), p.opts.Logger.Flags())
+			logger := log.New(st.Log(), p.opts.Logger.Prefix(), p.opts.Logger.Flags())
 			err := p.runStep(gctx, cfg, step, execx.WithOutput(p.opts.Runner, st), logger)
 
 			mu.Lock()
@@ -62,7 +62,7 @@ func (p *Pipeline) runGroup(ctx context.Context, cfg *config.Config, group []con
 				cancel()
 			default:
 				if ctx.Err() == nil {
-					fmt.Fprintf(st, "[%s] step %q failed first, so the rest of its group was stopped\n", step.Name, firstName)
+					fmt.Fprintf(st.Log(), "[%s] step %q failed first, so the rest of its group was stopped\n", step.Name, firstName)
 				}
 				st.End(err)
 			}

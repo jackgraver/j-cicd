@@ -74,15 +74,15 @@ func groupCfg(t *testing.T) *config.Config {
 }
 
 type blockEnd struct {
-	name, out string
-	err       error
+	name, log, out string
+	err            error
 }
 
 // trackedPipeline is a pipeline whose tracker records the blocks OnEnd gets.
 func trackedPipeline(runner execx.CommandRunner, progress io.Writer) (*Pipeline, *[]blockEnd) {
 	var ends []blockEnd
-	tr := &StageTracker{OnEnd: func(kind, name string, out []byte, err error) {
-		ends = append(ends, blockEnd{name, string(out), err})
+	tr := &StageTracker{OnEnd: func(e StageEnd) {
+		ends = append(ends, blockEnd{e.Name, string(e.Log), string(e.Output), e.Err})
 	}}
 	p := New("/proj", Options{Runner: runner, Logger: log.New(io.Discard, "", 0), Stages: tr, Progress: progress, StepsOnly: true})
 	return p, &ends
@@ -122,8 +122,12 @@ func TestGroupRunsStepsConcurrently(t *testing.T) {
 		t.Fatalf("OnEnd calls = %+v, want one per grouped step", *ends)
 	}
 	for _, e := range *ends {
-		if e.err != nil || !strings.Contains(e.out, "["+e.name+"] "+e.name+"\n") || !strings.HasSuffix(e.out, "output of "+e.name+"\n") || strings.Count(e.out, "output of") != 1 {
-			t.Errorf("block for %s = %q, want its log line and its own output only", e.name, e.out)
+		if e.err != nil || !strings.Contains(e.log, "["+e.name+"] "+e.name+"\n") || !strings.HasSuffix(e.log, "output of "+e.name+"\n") || strings.Count(e.log, "output of") != 1 {
+			t.Errorf("block for %s = %q, want its log line and its own output only", e.name, e.log)
+		}
+		// The output (the tail's source) is only what the command printed.
+		if e.out != "output of "+e.name+"\n" {
+			t.Errorf("output of %s = %q, want the command's alone", e.name, e.out)
 		}
 	}
 	for _, want := range []string{"• step first\n", "• step a\n", "• step b\n", "• step last\n"} {
@@ -179,8 +183,8 @@ func TestGroupFailureCancelsSiblings(t *testing.T) {
 	if len(*ends) != 2 || (*ends)[0].name != "a" || (*ends)[1].name != "b" {
 		t.Fatalf("OnEnd calls = %+v, want a then b", *ends)
 	}
-	if !strings.Contains((*ends)[1].out, `step "a" failed first`) {
-		t.Errorf("the cancelled sibling's block should say why it stopped: %q", (*ends)[1].out)
+	if !strings.Contains((*ends)[1].log, `step "a" failed first`) || strings.Contains((*ends)[1].out, "failed first") {
+		t.Errorf("the cancelled sibling's block should say why it stopped (as a log line, not output): %+v", (*ends)[1])
 	}
 }
 

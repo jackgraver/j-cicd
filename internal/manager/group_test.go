@@ -33,6 +33,7 @@ func TestRecordConcurrentStagesAsBlocks(t *testing.T) {
 			fmt.Fprintln(b, "b line 1")
 			fmt.Fprintln(c, "c line 1")
 			fmt.Fprintln(a, "a line 2")
+			fmt.Fprintln(b.Log(), "b log line")
 			fmt.Fprint(b, "b no newline")
 			c.End(nil)
 			failure := errors.New("step b failed")
@@ -57,7 +58,7 @@ func TestRecordConcurrentStagesAsBlocks(t *testing.T) {
 	}
 	for stage, want := range map[string]string{
 		"step a":      "a line 1\na line 2\n",
-		"step b":      "b line 1\nb no newline\n",
+		"step b":      "b line 1\nb log line\nb no newline\n",
 		"c":           "c line 1\n",
 		"step before": "before output\n",
 	} {
@@ -117,7 +118,7 @@ func TestGroupFailureEndToEnd(t *testing.T) {
 	if f == nil || f.Kind != "step" || f.Stage != "broken" || f.ExitCode == nil || *f.ExitCode != 3 {
 		t.Fatalf("failure = %+v, want step broken exit 3", f)
 	}
-	if tail := strings.Join(f.Tail, "|"); !strings.HasSuffix(tail, "|broken-out") || strings.Contains(tail, "slow") {
+	if tail := strings.Join(f.Tail, "|"); tail != "broken-out" {
 		t.Errorf("tail = %q, want broken's output only", f.Tail)
 	}
 	var stages []string

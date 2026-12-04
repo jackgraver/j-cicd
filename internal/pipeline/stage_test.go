@@ -168,8 +168,8 @@ func TestTrackerConcurrentStages(t *testing.T) {
 	tr.OnBegin = func(kind, name string, concurrent bool) {
 		begun = append(begun, fmt.Sprintf("%s:%s:%v", kind, name, concurrent))
 	}
-	tr.OnEnd = func(kind, name string, out []byte, err error) {
-		ends = append(ends, ended{name, string(out), err != nil})
+	tr.OnEnd = func(e StageEnd) {
+		ends = append(ends, ended{e.Name, string(e.Log), e.Err != nil})
 	}
 
 	tr.Begin(KindDocker, KindDocker)
@@ -178,6 +178,7 @@ func TestTrackerConcurrentStages(t *testing.T) {
 	b := tr.Start(KindStep, "b")
 	fmt.Fprintln(a, "from a")
 	fmt.Fprintln(b, "from b")
+	fmt.Fprintln(b.Log(), "about b")
 	if tr.Current() != KindDocker {
 		t.Errorf("Current = %q, want the last sequential stage", tr.Current())
 	}
@@ -193,7 +194,7 @@ func TestTrackerConcurrentStages(t *testing.T) {
 	if want := "docker-check:docker-check:false step:a:true step:b:true build:img:false"; strings.Join(begun, " ") != want {
 		t.Errorf("OnBegin calls = %v, want %s", begun, want)
 	}
-	if len(ends) != 2 || ends[0] != (ended{"b", "from b\n", true}) || ends[1] != (ended{"a", "from a\n", false}) {
+	if len(ends) != 2 || ends[0] != (ended{"b", "from b\nabout b\n", true}) || ends[1] != (ended{"a", "from a\n", false}) {
 		t.Errorf("OnEnd calls = %+v, want b (failed, its own output) then a", ends)
 	}
 	var got []string
@@ -219,7 +220,7 @@ func TestTrackerIsSafeForConcurrentUse(t *testing.T) {
 		inHook--
 	}
 	tr.OnBegin = func(string, string, bool) { check() }
-	tr.OnEnd = func(string, string, []byte, error) { check() }
+	tr.OnEnd = func(StageEnd) { check() }
 	var wg sync.WaitGroup
 	for i := range 20 {
 		wg.Add(1)

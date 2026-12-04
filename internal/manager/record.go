@@ -115,17 +115,18 @@ func record(ctx context.Context, st *store.Store, r store.Run, opts Options, wha
 		}
 		saveStages()
 	}
-	tracker.OnEnd = func(kind, name string, output []byte, err error) {
-		runlog.WriteStageMarker(h.Log, kind, name)
-		if len(output) > 0 && output[len(output)-1] != '\n' {
+	tracker.OnEnd = func(e pipeline.StageEnd) {
+		runlog.WriteStageMarker(h.Log, e.Kind, e.Name)
+		block := e.Log
+		if len(block) > 0 && block[len(block)-1] != '\n' {
 			// The next marker must start a line of its own.
-			output = append(output, '\n')
+			block = append(block, '\n')
 		}
-		_, _ = logOut.Write(output)
-		if err != nil && !failedBlock {
+		_, _ = logOut.Write(block)
+		if e.Err != nil && !failedBlock {
 			failedBlock = true
 			tail.reset()
-			_, _ = tail.Write(output)
+			_, _ = tail.Write(e.Output)
 		}
 		saveStages()
 	}
