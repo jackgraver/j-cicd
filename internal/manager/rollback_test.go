@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"j-cicd/internal/protocol"
 	"j-cicd/internal/store"
 )
 
@@ -26,8 +27,13 @@ func TestRollbackAsksTheAgentAndIsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.calls) != 1 || r.calls[0].cmd != "ssh -o BatchMode=yes -- deploy@vps /opt/bin/j-cicd-agent rollback 'app-prod'" {
+	// The handshake, then the request.
+	if len(r.calls) != 2 || r.calls[0].cmd != "ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- deploy@vps /opt/bin/j-cicd-agent 'hello' 'app-prod'" ||
+		r.calls[1].cmd != "ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- deploy@vps /opt/bin/j-cicd-agent 'request'" {
 		t.Errorf("commands = %+v", r.calls)
+	}
+	if req, _ := r.agent.Last(); req == nil || req.Operation != protocol.OpRollback || req.Project != "app-prod" || req.RequestID != run.ID {
+		t.Errorf("request = %+v (run %s)", req, run.ID)
 	}
 	got, _ := st.GetRun(run.ID)
 	if got.Kind != store.KindRollback || got.Status != store.StatusSuccess || got.Push {
@@ -37,7 +43,7 @@ func TestRollbackAsksTheAgentAndIsRecorded(t *testing.T) {
 
 func TestRollbackFailureIsRecorded(t *testing.T) {
 	st, target := setup(t, deployConfig)
-	run, err := Rollback(context.Background(), st, target, Options{Runner: &fakeRunner{failOn: "rollback"}})
+	run, err := Rollback(context.Background(), st, target, Options{Runner: &fakeRunner{failOn: "'request'"}})
 	if err == nil || !strings.Contains(err.Error(), "rollback on deploy@vps failed") {
 		t.Fatalf("err = %v", err)
 	}
@@ -78,7 +84,7 @@ func TestPlanRollbackAsksTheAgentForItsStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.calls) != 1 || r.calls[0].cmd != "ssh -o BatchMode=yes -- deploy@vps /opt/bin/j-cicd-agent status 'app-prod'" {
+	if len(r.calls) != 1 || r.calls[0].cmd != "ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- deploy@vps /opt/bin/j-cicd-agent 'status' 'app-prod'" {
 		t.Errorf("commands = %+v", r.calls)
 	}
 	if plan.Host != "deploy@vps" || len(plan.Problems) != 0 || !strings.Contains(plan.Describe(), "nothing was changed") {

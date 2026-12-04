@@ -151,6 +151,7 @@ func execute(ctx context.Context, prep *prepared, opts Options, env *runEnv) err
 		Push:      opts.Push,
 		Deploy:    opts.Deploy,
 		Revision:  revision,
+		RequestID: env.run.ID,
 		StepsOnly: opts.StepsOnly,
 		Runner:    runnerFor(opts, env.out, stepEnv(revision)...),
 		Logger:    env.log,
@@ -160,6 +161,7 @@ func execute(ctx context.Context, prep *prepared, opts Options, env *runEnv) err
 	})
 	res, err := p.Run(ctx, cfg)
 	recordResult(env.run, res, cfg)
+	recordAgent(env.run, res.Agent, err, cfg.Deploy)
 	if err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("cancelled: %w", err)

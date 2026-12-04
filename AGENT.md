@@ -1,26 +1,29 @@
 # VPS deploy agent
 
-`j-cicd run` used to end at "pushed to GHCR"; nothing restarted production.
+A release used to end at "pushed to GHCR"; nothing restarted production.
 `j-cicd-agent` is the half that runs on the VPS. It is triggered by the build
-host as the **last stage of the run**. It deploys compose stacks from images
+host as the **last stage of `j-cicd deploy`**. It deploys compose stacks from images
 (below) and, for projects that ship binaries, installed files and the
 systemd units that run them ([Files projects](#files-projects-binaries-and-systemd-services)):
 
 ```
-build host (j-cicd run)                         VPS (j-cicd-agent)
-───────────────────────                         ──────────────────
-refuse up front if tree is dirty / no commit tag
+build host (j-cicd deploy)                       VPS (j-cicd-agent)
+─────────────────────────                       ──────────────────
+release branch's commit, refused if no commit tag
+preflight: ssh deploy@vps j-cicd-agent hello ──► protocol version, project
 steps -> docker build -> docker push
-ssh deploy@vps j-cicd-agent deploy  ───────────► lock project
-    <project> repo:<commit>                      pull repo:<commit>, resolve to repo@sha256:...
+ssh deploy@vps j-cicd-agent request ───────────► lock project, resolve an interrupted deploy
+    (bundle on stdin: manifest with              pull repo:<commit>, resolve to repo@sha256:...
+     repo:<commit> refs, compose file)
                                                  compose up -d --no-deps <services whose digest changed>
                                                  wait for compose healthchecks
-                                                   healthy  -> record, exit 0
-                                                   failed   -> roll back to last healthy, exit 1
-run passes/fails on the agent's exit  ◄───────── (output streams back over ssh)
+                                                   healthy  -> commit, Result committed
+                                                   failed   -> roll back to last healthy
+run passes/fails on the agent's Result ◄──────── (one JSON Result on stdout;
+                                                  logs stream back on stderr)
 ```
 
-So a single `j-cicd run` answers "did my change reach production, and is it
+So a single `j-cicd deploy` answers "did my change reach production, and is it
 healthy". A deploy that fails its health check rolls itself back *and* fails
 the run.
 
@@ -29,7 +32,7 @@ the run.
 The first design (polling the registry every 60s) was dropped in favour of
 the build host telling the VPS directly, because:
 
-- **The run knows the outcome.** With polling, `j-cicd run` goes green at
+- **The run knows the outcome.** With polling, the run goes green at
   push time and the deploy result lives in some other log. Now a broken
   release fails the same run that built it.
 - **SSH is the transport.** No daemon, no open port, no webhook secret on the
@@ -117,6 +120,50 @@ Images and files projects run this same sequence (one engine,
 `internal/agent/engine.go`, over a compose or a files target); only the
 target-specific steps differ.
 
+## Protocol (version 2)
+
+Everything that crosses between the binaries is defined once, in
+`internal/protocol` (ADR 0001, section 5):
+
+- **Handshake.** A deploying run (and `j-cicd rollback`) first runs
+  `j-cicd-agent hello <project>` in its preflight. It answers with its
+  protocol, its version, the project's kind, components and time budgets,
+  and any request in progress. A different protocol fails the run before
+  anything is built: `agent on <host> speaks protocol N, this j-cicd speaks
+  2: upgrade j-cicd-agent on <host>`. An agent from before the handshake
+  has no `hello` and counts as protocol 1. A `deploy.timeout` shorter than
+  the agent's worst case (a deploy, its rollback, the pre_swap grace) is
+  raised to it, with a warning, so a slow deploy isn't cut off.
+- **Request.** Every deploy and rollback is `j-cicd-agent request` with one
+  tar bundle on stdin: `manifest.json` first (request id = the run id,
+  operation, project, kind, revision, image refs, and every payload entry
+  with its sha256 and size), then the compose file (`compose.yaml`, up to
+  1 MiB) or the artifacts (`files/<name>`). The agent refuses a bad
+  manifest before reading any payload and checks every entry against its
+  declared hash.
+- **Result.** The agent writes exactly one JSON object to stdout: the
+  outcome (`committed`, `nothing_to_do`, `aborted`, `rolled_back`,
+  `failed_in_place`, `rollback_failed`, `uncommitted`, `refused`), the phase
+  reached and the one that failed, and per component the release it came
+  `from`, went `to` and is `running`. Its logs, and the output of docker,
+  compose and `check:`, go to stderr, into the run's log. The run records
+  the Result as `agent` and turns the outcome into its failure kind.
+- **Cancel.** `j-cicd-agent cancel <project> <request-id>` SIGTERMs the
+  process carrying out that request, which rolls back. Each request keeps a
+  flocked pid file in `<state_dir>/<project>.requests/` while it runs.
+
+**Upgrading from protocol 1.** A protocol-2 j-cicd can't talk to an older
+agent, not even to install a new one over it, so upgrade with the *old*
+j-cicd (which still has `run`; the new one calls it `deploy`), in this
+order, one right after the other:
+
+1. `j-cicd run j-cicd-vps-agent` (installs the new agent on the VPS).
+2. `j-cicd run j-cicd` (installs the new `j-cicd` and `j-cicd-agent` here).
+
+If the order goes wrong, the handshake says "upgrade the agent", and a
+hand copy (`scp bin/j-cicd-agent-linux-amd64 st-vps:~/.local/bin/j-cicd-agent`)
+gets things moving again.
+
 ## pre_swap: migrations and the like
 
 A command the *new* release needs run once, before it serves traffic,
@@ -199,14 +246,15 @@ replaced changed the schema, the older binary meets the newer schema. That
 is safe for purely additive changes (new tables, nullable columns) and not
 otherwise; the `pre_deploy` backup is the way back for the rest.
 
-Ctrl-C or SIGTERM *to the agent* cancels a deploy and rolls it back. A
-dropped SSH connection doesn't abandon a half-finished rollout: the agent
-ignores SIGHUP/SIGPIPE and finishes (or rolls back) on its own. Note that
-interrupting the *build host* (Ctrl-C, `j-cicd cancel`, the run's timeout)
-doesn't reach a remote agent at all, so it finishes the deploy; a local
-(`deploy.local`) agent is killed along with the run, and its deploy is
-recovered at the next invocation (ADR 0001, B3/B4; explicit cancellation
-is j-cicd-4's work).
+Interrupting a deploy (Ctrl-C on the build host, `j-cicd cancel`, or the
+run's timeout) rolls back: over ssh j-cicd sends `j-cicd-agent cancel
+<project> <request-id>` on a second connection, and a local agent gets
+SIGTERM (never SIGKILL); either way j-cicd then waits for the agent's
+answer. A dropped SSH connection on its own doesn't abandon a half-finished
+rollout: the agent ignores SIGHUP/SIGPIPE and finishes (or rolls back) by
+itself, and the run is recorded as `deploy-outcome-unknown`.
+A deploy left unfinished by a killed agent is recovered at the next
+invocation (ADR 0001, B3/B4).
 
 ## Files projects: binaries and systemd services
 
@@ -221,9 +269,9 @@ build host                                    agent (VPS, or this machine)
 ──────────                                    ────────────────────────────
 refuse up front if tree is dirty / no commit
 steps -> artifacts must exist -> sha256 each
-ssh host j-cicd-agent deploy <project>  ────► lock project
-    name@sha256:<hex>... --artifacts-stdin     receive the tar, store each file under its hash,
-    --revision <commit>   (+ tar on stdin)       refuse any that doesn't hash to its ref
+ssh host j-cicd-agent request  ─────────────► lock project
+    (bundle on stdin: manifest naming each      receive the files, store each under its hash,
+    name@sha256:<hex> + revision, then files)     refuse any that doesn't hash to its ref
                                                resolve an interrupted deploy, if any
                                                preflight: in the store and intact, target dir
                                                  writable, unit known to systemd (else: nothing changed)
@@ -482,9 +530,13 @@ plan deploys is in the operating guide (`j-cicd guide`).
 
 - **Restricting the SSH key.** Today the deploy key is a normal login. A
   `command="..."` forced command in `authorized_keys` that only allows
-  `j-cicd-agent deploy`/`rollback` would limit a stolen build-host key to "deploy a
-  digest of a configured repository". The agent's strict argument validation
-  is the groundwork for that.
+  `j-cicd-agent request` (plus `hello` and `cancel`) would limit a stolen
+  build-host key to "deploy a digest of a configured repository". The
+  single machine entry point and its strict manifest validation are the
+  groundwork for that.
+- **Asking after a lost answer.** When no Result arrives
+  (`deploy-outcome-unknown`), j-cicd doesn't yet ask the agent by request
+  id what happened; `j-cicd-agent status` on the host says.
 - **vpsm event reporting**, so deploys appear on the same timeline as the
   metrics they affect.
 - **Multi-host.** One `deploy:` host per project for now.

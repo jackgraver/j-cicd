@@ -46,7 +46,7 @@ type filesTarget struct {
 func (t *filesTarget) Kind() Kind { return KindFiles }
 
 // DeployFiles installs refs (name@sha256:<hex>) for a files project:
-// receive them from artifacts (a tar stream, as j-cicd run sends; nil to
+// receive them from artifacts (a tar of name -> content, which Serve makes from the request bundle; nil to
 // deploy files already in the store), check everything that can be
 // checked, replace the files, restart the unit, wait for it to stay up,
 // run check:, and put the previous files back if any of that fails.
@@ -162,7 +162,7 @@ func (t *filesTarget) Stage(ctx context.Context, committed, want Releases) (Plan
 		}
 		got, err := hashFile(blobPath(stateDir, p.Name, hexOf(w.Ref), f.Name))
 		if errors.Is(err, fs.ErrNotExist) {
-			return Plan{}, fmt.Errorf("%s@%s isn't in the agent's store; deploy it from the build host (j-cicd run sends it)", f.Name, w.Ref)
+			return Plan{}, fmt.Errorf("%s@%s isn't in the agent's store; deploy it from the build host (j-cicd deploy sends it)", f.Name, w.Ref)
 		}
 		if err != nil {
 			return Plan{}, err

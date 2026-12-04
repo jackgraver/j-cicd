@@ -2,15 +2,17 @@ package pipeline
 
 import (
 	"context"
-	"encoding/base64"
+	"errors"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"j-cicd/internal/config"
+	"j-cicd/internal/protocol"
 )
 
 const rev = "abc123456789"
@@ -47,10 +49,11 @@ func runWith(t *testing.T, runner *fakeRunner, cfg *config.Config, o runOpts) er
 
 var deployAll = runOpts{push: true, deploy: true, revision: rev}
 
+// sshCalls are the ssh commands other than the handshake's hello.
 func sshCalls(calls []string) []string {
 	var out []string
 	for _, c := range calls {
-		if strings.HasPrefix(c, "ssh ") {
+		if strings.HasPrefix(c, "ssh ") && !strings.Contains(c, "'hello'") {
 			out = append(out, c)
 		}
 	}
@@ -64,9 +67,17 @@ func TestDeployRunsLastWithPerCommitTags(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	want := "ssh -o BatchMode=yes -- deploy@vps j-cicd-agent deploy 'demo' 'ghcr.io/o/be:" + rev + "' 'ghcr.io/o/fe:" + rev + "'"
+	want := "ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- deploy@vps j-cicd-agent 'request'"
 	if last := runner.calls[len(runner.calls)-1]; last != want {
 		t.Errorf("last command:\n got %q\nwant %q", last, want)
+	}
+	req, payload := runner.agent.Last()
+	if req == nil {
+		t.Fatal("the agent got no request")
+	}
+	if req.Operation != protocol.OpDeploy || req.Project != "demo" || req.Kind != protocol.KindImages || req.Revision != rev ||
+		imageRefs(req) != "ghcr.io/o/be:"+rev+" ghcr.io/o/fe:"+rev || len(payload) != 0 || req.ComposeFile != nil {
+		t.Errorf("request = %+v, payload %v", req, payload)
 	}
 	if n := len(sshCalls(runner.calls)); n != 1 {
 		t.Errorf("ran ssh %d times, want once for the whole deploy", n)
@@ -84,8 +95,20 @@ func TestDeployRestrictedToListedImages(t *testing.T) {
 	if err := runWith(t, runner, cfg, deployAll); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	want := []string{"ssh -o BatchMode=yes -- vps sudo /usr/local/bin/j-cicd-agent deploy 'simple-track' 'ghcr.io/o/fe:" + rev + "'"}
+	want := []string{"ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- vps sudo /usr/local/bin/j-cicd-agent 'request'"}
 	assertCalls(t, sshCalls(runner.calls), want)
+	if req, _ := runner.agent.Last(); req.Project != "simple-track" || imageRefs(req) != "ghcr.io/o/fe:"+rev {
+		t.Errorf("request = %+v", req)
+	}
+}
+
+// imageRefs is a request's image refs, space-separated.
+func imageRefs(req *protocol.Request) string {
+	var refs []string
+	for _, img := range req.Images {
+		refs = append(refs, img.Ref)
+	}
+	return strings.Join(refs, " ")
 }
 
 func TestDeploySkippedWithoutPushOrWithNoDeploy(t *testing.T) {
@@ -168,17 +191,11 @@ func TestDeployNotReachedWhenPushFails(t *testing.T) {
 }
 
 func TestDeployFailureFailsTheRun(t *testing.T) {
-	runner := &fakeRunner{failOn: "ssh "}
+	runner := &fakeRunner{failOn: "'request'"}
 	cfg := deployConfig(t, &config.Deploy{Host: "vps"})
 	err := runWith(t, runner, cfg, deployAll)
 	if err == nil || !strings.Contains(err.Error(), "deploy to vps failed") {
 		t.Fatalf("err = %v, want a deploy failure", err)
-	}
-}
-
-func TestShellQuote(t *testing.T) {
-	if got, want := shellQuote(`it's`), `'it'\''s'`; got != want {
-		t.Errorf("shellQuote = %s, want %s", got, want)
 	}
 }
 
@@ -196,14 +213,32 @@ func TestDeploySendsTheReleaseComposeFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ssh := sshCalls(runner.calls)
-	want := " --compose-b64 '" + base64.StdEncoding.EncodeToString([]byte(compose)) + "'"
-	if len(ssh) != 1 || !strings.HasSuffix(ssh[0], want) {
-		t.Errorf("ssh = %q, want it to end with%s", ssh, want)
+	req, payload := runner.agent.Last()
+	if req == nil || req.ComposeFile == nil || payload[req.ComposeFile.Path] != compose || req.ComposeFile.Size != int64(len(compose)) {
+		t.Fatalf("request = %+v, payload %v", req, payload)
 	}
 	// The log says what was sent rather than dumping it.
-	if !strings.Contains(logged.String(), "--compose-b64 <compose.vps.yml, ") || strings.Contains(logged.String(), base64.StdEncoding.EncodeToString([]byte(compose))) {
+	if !strings.Contains(logged.String(), "+ compose file (") || strings.Contains(logged.String(), "${BACKEND_IMAGE}") {
 		t.Errorf("log:\n%s", logged.String())
+	}
+}
+
+// A compose file larger than the old 64 KiB command-line limit goes in
+// the bundle like any other.
+func TestDeploySendsALargeComposeFile(t *testing.T) {
+	dir := t.TempDir()
+	compose := "services: {}\n" + strings.Repeat("# padding\n", 20000)
+	if err := os.WriteFile(filepath.Join(dir, "compose.yml"), []byte(compose), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := deployConfig(t, &config.Deploy{Host: "vps", ComposeFile: "compose.yml"})
+	runner := &fakeRunner{}
+	p := New(dir, Options{Push: true, Deploy: true, Revision: rev, Runner: runner, Logger: log.New(io.Discard, "", 0)})
+	if _, err := p.Run(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if req, payload := runner.agent.Last(); payload[req.ComposeFile.Path] != compose {
+		t.Errorf("compose file not sent whole (%d bytes)", len(payload[req.ComposeFile.Path]))
 	}
 }
 
@@ -217,5 +252,92 @@ func TestMissingComposeFileIsRefusedBeforeBuilding(t *testing.T) {
 	}
 	if len(runner.calls) != 0 {
 		t.Errorf("ran %q before refusing", runner.calls)
+	}
+}
+
+// Cancelling a run mid-deploy (Ctrl-C, j-cicd cancel, a timeout) sends the
+// agent `cancel <project> <request-id>` and waits for it to roll back,
+// rather than abandoning a half-finished deploy.
+func TestCancelledDeployAsksTheAgentToStop(t *testing.T) {
+	runner := &fakeRunner{}
+	runner.agent.Block = true
+	cfg := deployConfig(t, &config.Deploy{Host: "vps"})
+	ctx, cancel := context.WithCancel(context.Background())
+	p := New("/proj", Options{Push: true, Deploy: true, Revision: rev, RequestID: "run-7", Runner: runner, Logger: log.New(io.Discard, "", 0)})
+	go func() {
+		for {
+			if req, _ := runner.agent.Last(); req != nil {
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Run(ctx, cfg)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a cancelled deploy succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the run didn't end after the agent rolled back")
+	}
+	if got := runner.agent.Cancels; len(got) != 1 || got[0] != "'demo' 'run-7'" {
+		t.Errorf("cancels = %q", got)
+	}
+}
+
+// The agent's Result, not its exit status, decides how the deploy ended,
+// and is kept in the run's result.
+func TestDeployReadsTheAgentsResult(t *testing.T) {
+	for _, tc := range []struct {
+		outcome protocol.Outcome
+		ok      bool
+		want    string
+	}{
+		{protocol.OutcomeCommitted, true, ""},
+		{protocol.OutcomeNothingToDo, true, ""},
+		{protocol.OutcomeRolledBack, false, "rolled back to the previous release"},
+		{protocol.OutcomeRollbackFailed, false, "ROLLBACK FAILED, production needs attention"},
+		{protocol.OutcomeAborted, false, "nothing was changed"},
+	} {
+		t.Run(string(tc.outcome), func(t *testing.T) {
+			runner := &fakeRunner{}
+			runner.agent.Outcome, runner.agent.Error = tc.outcome, "backend unhealthy"
+			cfg := deployConfig(t, &config.Deploy{Host: "vps"})
+			p := New("/proj", Options{Push: true, Deploy: true, Revision: rev, Runner: runner, Logger: log.New(io.Discard, "", 0)})
+			res, err := p.Run(context.Background(), cfg)
+			if tc.ok {
+				if err != nil || !res.Deployed {
+					t.Fatalf("err = %v, deployed %v", err, res.Deployed)
+				}
+			} else {
+				var ae *AgentError
+				if !errors.As(err, &ae) || ae.Result == nil || ae.Result.Outcome != tc.outcome || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "backend unhealthy") {
+					t.Fatalf("err = %v", err)
+				}
+			}
+			if res.Agent == nil || res.Agent.Outcome != tc.outcome {
+				t.Errorf("Agent = %+v", res.Agent)
+			}
+		})
+	}
+}
+
+func TestDeployWithNoResultIsUnknown(t *testing.T) {
+	runner := &fakeRunner{}
+	runner.agent.NoResult = true
+	cfg := deployConfig(t, &config.Deploy{Host: "vps"})
+	res, err := New("/proj", Options{Push: true, Deploy: true, Revision: rev, Runner: runner, Logger: log.New(io.Discard, "", 0)}).Run(context.Background(), cfg)
+	var ae *AgentError
+	if !errors.As(err, &ae) || ae.Result != nil || !strings.Contains(err.Error(), "outcome is unknown") {
+		t.Fatalf("err = %v", err)
+	}
+	if res.Deployed || res.Agent != nil {
+		t.Errorf("result = %+v", res)
 	}
 }

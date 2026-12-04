@@ -169,10 +169,53 @@ func NextSteps(r store.Run) []string {
 	if r.Deployed && r.Kind != store.KindRollback {
 		next = append(next, "j-cicd rollback "+r.Project)
 	}
+	if r.Failure != nil {
+		next = append(next, agentNext(r)...)
+	}
 	if r.Failure != nil && r.Failure.Kind == store.FailureConfig {
 		next = append(next, "j-cicd build "+r.Project+" --plan")
 	}
 	return next
+}
+
+// agentNext are the next steps for a deploy or rollback the agent didn't
+// complete: what to look at when production may not be on the release
+// it should be.
+func agentNext(r store.Run) []string {
+	status := ""
+	if a := r.Agent; a != nil {
+		status = agentStatus(a.Host, a.Project)
+	} else if r.DeployHost != "" {
+		status = agentStatus(r.DeployHost, r.Project)
+	}
+	var next []string
+	switch r.Failure.Kind {
+	case store.FailureRollbackFailed:
+		// Production needs attention: see what runs, then retry the
+		// revert (the agent tries it once more on an explicit request).
+		if status != "" {
+			next = append(next, status)
+		}
+		if r.Kind != store.KindRollback {
+			next = append(next, "j-cicd rollback "+r.Project)
+		}
+	case store.FailureDeployOutcomeUnknown, store.FailureDeployUncommitted:
+		if status != "" {
+			next = append(next, status)
+		}
+	}
+	return next
+}
+
+// agentStatus is the command that shows the agent's view of a project.
+func agentStatus(host, project string) string {
+	if host == "" || project == "" {
+		return ""
+	}
+	if host == "local" {
+		return "j-cicd-agent status " + ShellQuote(project)
+	}
+	return "ssh " + ShellQuote(host) + " j-cicd-agent status " + ShellQuote(project)
 }
 
 // failedStageText is how the log marks the stage that failed ("step test"),

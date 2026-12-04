@@ -15,6 +15,7 @@ import (
 
 	"j-cicd/internal/config"
 	"j-cicd/internal/execx"
+	"j-cicd/internal/protocol"
 )
 
 // DefaultTimeout bounds a single step or docker command when the project's
@@ -38,6 +39,10 @@ type Options struct {
 	// detect.GitRevision, "" if unknown). It is what the deploy stage
 	// hands to the VPS.
 	Revision string
+	// RequestID names this run's deploy or rollback to the agent, so the
+	// run record and the agent's record of the operation can be matched
+	// (the run id). Empty means one is made up.
+	RequestID string
 	// StepsOnly runs just the config's steps: no docker check, images,
 	// artifacts or deploy. It is what `j-cicd check` uses to ask "would the
 	// steps pass?" without publishing or deploying anything.
@@ -76,6 +81,10 @@ type Pipeline struct {
 	opts Options
 	// res is what the current Run has produced so far; Run returns it.
 	res Result
+	// agentWait, if longer than deploy.timeout, is how long a call to the
+	// agent may take, and agentGrace how long a cancelled one waits for
+	// the agent to roll back: both from the handshake's budgets.
+	agentWait, agentGrace time.Duration
 	// inspectDocker diagnoses an unreachable Docker daemon. Tests replace
 	// it; the real one probes the local socket.
 	inspectDocker func() dockerDiagnosis
@@ -90,6 +99,9 @@ type Result struct {
 	Artifacts []ArtifactResult
 	// Deployed reports whether the deploy stage completed.
 	Deployed bool
+	// Agent is the agent's answer to the run's deploy or rollback, nil if
+	// there was none (or no answer arrived).
+	Agent *protocol.Result
 	// Verified are the post-deploy checks that passed, in order.
 	Verified []VerifyResult
 	// Stages are the stages begun, in order, with their outcomes. With a
@@ -145,6 +157,9 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 			return stageErr(KindPreflight, KindPreflight, err, "cannot deploy this build: %v", err)
 		}
 		deployRefs = refs
+		if err := p.handshake(ctx, cfg); err != nil {
+			return stageErr(KindPreflight, KindPreflight, err, "cannot deploy this build: %v", err)
+		}
 	}
 
 	if len(cfg.Images) > 0 && !p.opts.StepsOnly {
@@ -218,6 +233,12 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 		p.stage(KindDeploy, target)
 		p.say("deploying to %s", target)
 		if err := p.runDeploy(ctx, cfg, deployRefs); err != nil {
+			// The new release passed and runs, though the agent couldn't
+			// record it: it is deployed, and what a rollback would undo.
+			var ae *AgentError
+			if errors.As(err, &ae) && ae.Result != nil && ae.Result.Outcome == protocol.OutcomeUncommitted {
+				p.res.Deployed = true
+			}
 			return stageErr(KindDeploy, target, err, "deploy to %s failed: %v", target, err)
 		}
 		p.res.Deployed = true

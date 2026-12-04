@@ -1,11 +1,14 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"j-cicd/internal/config"
+	"j-cicd/internal/transport"
 )
 
 // statusTimeout bounds asking the agent for its status: it only reads the
@@ -23,9 +26,16 @@ func (p *Pipeline) AgentStatus(ctx context.Context, cfg *config.Config) (string,
 	}
 	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 	defer cancel()
-	name, args := agentCommand(cfg.Deploy, "status")
-	out, err := p.opts.Runner.Output(ctx, "", name, args...)
+	t, err := p.transport(cfg.Deploy)
 	if err != nil {
+		return "", err
+	}
+	var stderr bytes.Buffer
+	out, err := t.Call(ctx, transport.Call{Args: []string{"status", cfg.Deploy.Project}, Log: &stderr})
+	if err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			err = fmt.Errorf("%w: %s", err, msg)
+		}
 		return string(out), fmt.Errorf("asking the agent on %s for its status: %w", cfg.Deploy.Target(), err)
 	}
 	return string(out), nil

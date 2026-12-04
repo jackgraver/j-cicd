@@ -6,11 +6,13 @@ import (
 	"io"
 	"log"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"j-cicd/internal/config"
 	"j-cicd/internal/execx"
+	"j-cicd/internal/protocol/protocoltest"
 )
 
 // fakeRunner records the commands it is asked to run instead of running
@@ -25,6 +27,9 @@ type fakeRunner struct {
 	inspected []string
 	// stdin is what RunInput was fed, read in full.
 	stdin []byte
+	// agent answers agent invocations made through Stream.
+	agent protocoltest.Agent
+	mu    sync.Mutex
 }
 
 // RunInput records the call like Run, and reads stdin to the end the way
@@ -38,10 +43,29 @@ func (f *fakeRunner) RunInput(ctx context.Context, stdin io.Reader, dir, name st
 	return f.Run(ctx, dir, name, args...)
 }
 
+// Stream records the call like Run and has the fake agent answer an
+// agent invocation (unless failOn matches it).
+func (f *fakeRunner) Stream(ctx context.Context, c execx.Cmd) error {
+	cmd := strings.Join(append([]string{c.Name}, c.Args...), " ")
+	if protocoltest.Subcommand(c) == "" || (f.failOn != "" && strings.Contains(cmd, f.failOn)) {
+		if c.Stdin != nil {
+			return f.RunInput(ctx, c.Stdin, c.Dir, c.Name, c.Args...)
+		}
+		return f.Run(ctx, c.Dir, c.Name, c.Args...)
+	}
+	f.mu.Lock()
+	f.calls = append(f.calls, cmd)
+	f.mu.Unlock()
+	_, err := f.agent.Stream(ctx, c)
+	return err
+}
+
 func (f *fakeRunner) Run(ctx context.Context, dir, name string, args ...string) error {
 	cmd := strings.Join(append([]string{name}, args...), " ")
+	f.mu.Lock()
 	f.calls = append(f.calls, cmd)
 	f.lastDir = dir
+	f.mu.Unlock()
 	if f.block {
 		<-ctx.Done()
 		return ctx.Err()

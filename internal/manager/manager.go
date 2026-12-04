@@ -158,8 +158,9 @@ func Rollback(ctx context.Context, st *store.Store, t Target, opts Options) (sto
 		if err != nil {
 			return &ConfigError{Err: err}
 		}
-		p := pipeline.New(dir, pipeline.Options{Runner: runnerFor(opts, env.out), Logger: env.log, Progress: env.stages, Stages: env.tracker, Detail: env.detail})
+		p := pipeline.New(dir, pipeline.Options{RequestID: env.run.ID, Runner: runnerFor(opts, env.out), Logger: env.log, Progress: env.stages, Stages: env.tracker, Detail: env.detail})
 		err = p.Rollback(ctx, cfg)
+		recordAgent(env.run, p.AgentResult(), err, cfg.Deploy)
 		if err != nil {
 			if ctx.Err() != nil {
 				return fmt.Errorf("cancelled: %w", err)

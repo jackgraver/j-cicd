@@ -1,8 +1,8 @@
 // Package agent is the VPS half of j-cicd: given digests the build host
 // just pushed, it rolls them out through docker compose, waits for the
 // services' own healthchecks, and rolls back to the last healthy release
-// if they don't pass. It is driven by `j-cicd-agent deploy`, which the
-// build host runs over ssh as the last stage of `j-cicd run`.
+// if they don't pass. It is driven by `j-cicd-agent request`, which the
+// build host runs over ssh as the last stage of `j-cicd deploy`.
 package agent
 
 import (

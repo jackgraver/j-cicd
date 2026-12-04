@@ -245,16 +245,27 @@ leaves builds running, and CLI-started runs show up in it too.
     auto-start; `dockercheck_unix.go` probes the socket and groups.
   - `deploy.go` — the deploy preconditions (per-commit tag, clean tree)
     and the agent invocation (`ssh ... j-cicd-agent deploy`, or `sh -c`
-    for a local deploy); `status.go` asks the agent for its read-only
-    status (`rollback --plan`).
-  - `artifacts.go` — checking and hashing `artifacts:` after the steps,
-    and the tar stream a deploy sends them in.
-- `internal/agent/` — the VPS side: agent config (`config.go`), the
-  deploy/health-wait/rollback sequence (`agent.go`), the `pre_swap` hook
-  (`preswap.go`), files projects — blob store, atomic install, drift
-  adoption, rollback (`files.go`) — and their systemd restart and settle
-  check (`systemd.go`), per-project JSON state
-  (`state.go`), and the `flock` deploy lock (`lock_unix.go`).
+    for a local deploy); it also builds the request bundle and reads the
+    agent's Result (`AgentError`); `handshake.go` is the preflight `hello`;
+    `status.go` asks the agent for its read-only status (`rollback --plan`).
+  - `artifacts.go` — checking and hashing `artifacts:` after the steps.
+- `internal/protocol/` — everything that crosses between j-cicd and
+  j-cicd-agent: refs, the request manifest and bundle, Result, Hello,
+  the protocol version (golden-file tested). `protocoltest` is a fake agent
+  for build-host tests.
+- `internal/transport/` — how the build host reaches the agent: ssh
+  (keepalives; cancel over a second connection) or local (own session,
+  SIGTERM, never SIGKILL), over `execx.StreamRunner`.
+- `internal/agent/` — the VPS side (design: ADR 0001, AGENT.md): agent
+  config (`config.go`); the deploy engine (`engine.go`: lock, write-ahead
+  journal, pre_deploy, timeouts, rollback policy) over a `Target`
+  (`target.go`) implemented by compose (`compose.go`, `preswap.go`) and
+  files (`files.go`, `systemd.go`); the v2 state file and journal
+  (`journal.go`, migrated from v1 by `migrate.go`); recovery of an
+  interrupted deploy (`recover.go`); the outcome (`result.go`); the
+  `flock` lock (`lock_unix.go`); and the adapter from a protocol request
+  to the engine (`request.go`: `Serve`, `Hello`, `Cancel`). `crash_test.go`
+  crashes the engine at every phase and checks the invariants.
 - `internal/github/` — pull requests through the `gh` CLI (view, merge
   pinned to a head commit); `manager.PullRequests` is the seam tests fake.
 - `internal/detect/` — project inspection: Dockerfile scan, GitHub remote

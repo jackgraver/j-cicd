@@ -2,10 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"sort"
@@ -14,6 +13,8 @@ import (
 
 	"j-cicd/internal/agent"
 	"j-cicd/internal/cli"
+	"j-cicd/internal/execx"
+	"j-cicd/internal/protocol"
 )
 
 // version can be stamped at build time (-ldflags "-X main.version=v1.2");
@@ -32,63 +33,110 @@ func loadConfig(path string) (*agent.Config, error) {
 	return cfg, nil
 }
 
-// maxCompose bounds a compose file sent with a deploy. It arrives inside
-// the ssh command line, which the kernel caps at 128 KiB per argument.
-const maxCompose = 64 << 10
-
-// deployOpts is `deploy`'s flags, and the compose file its Validate
-// decoded.
-type deployOpts struct {
-	ComposeB64     string `flag:"compose-b64" value:"base64" help:"the release's compose file, base64-encoded (sent by j-cicd run)"`
-	ArtifactsStdin bool   `flag:"artifacts-stdin" help:"read the files being deployed from stdin, as a tar (sent by j-cicd run)"`
-	Revision       string `flag:"revision" value:"rev" help:"the revision the files were built from (for the record and check:)"`
-
-	compose []byte
-}
-
-// Validate decodes --compose-b64, bounding its size.
-func (o *deployOpts) Validate(*invocation) error {
-	if o.ComposeB64 == "" {
-		return nil
-	}
-	var err error
-	if o.compose, err = base64.StdEncoding.DecodeString(o.ComposeB64); err != nil {
-		return fmt.Errorf("--compose-b64: %w", err)
-	}
-	if len(o.compose) == 0 || len(o.compose) > maxCompose {
-		return fmt.Errorf("--compose-b64: compose file must be 1 byte to %d KiB, got %d bytes", maxCompose>>10, len(o.compose))
-	}
-	return nil
-}
-
-func cmdDeploy(ctx context.Context, inv *invocation, o *deployOpts) error {
+func cmdDeploy(ctx context.Context, inv *invocation, _ *noOpts) error {
 	cfg, err := loadConfig(inv.configPath())
 	if err != nil {
 		return err
 	}
-	a := agent.New(cfg, agent.Options{})
+	a := newAgent(cfg)
 	proj, err := cfg.Project(inv.Args[0])
 	if err != nil {
 		return err
 	}
 	refs := inv.Args[1:]
 	if proj.IsFiles() {
-		if o.compose != nil {
-			return cli.UsageError(errors.New("--compose-b64 goes with images; project " + proj.Name + " installs files"))
-		}
-		var in io.Reader
-		if o.ArtifactsStdin {
-			in = os.Stdin
-		}
-		err = a.DeployFiles(ctx, proj.Name, refs, o.Revision, in)
+		// By hand, files are deployed from the agent's store: j-cicd
+		// sends new ones in a request bundle.
+		err = a.DeployFiles(ctx, proj.Name, refs, "", nil)
 	} else {
-		if o.ArtifactsStdin || o.Revision != "" {
-			return cli.UsageError(errors.New("--artifacts-stdin and --revision go with files; project " + proj.Name + " runs compose services"))
-		}
-		err = a.Deploy(ctx, proj.Name, refs, o.compose)
+		err = a.Deploy(ctx, proj.Name, refs, nil)
 	}
 	if err != nil {
 		return fmt.Errorf("deploy failed: %w", err)
+	}
+	return nil
+}
+
+// cmdRequest carries out the request bundle on stdin (what j-cicd sends
+// for every deploy and rollback) and writes its Result to stdout as one
+// JSON object; everything else, the agent's log and the output of docker
+// and check:, goes to stderr. The exit status follows the outcome.
+func cmdRequest(ctx context.Context, inv *invocation, _ *noOpts) error {
+	b, err := protocol.ReadBundle(os.Stdin)
+	if err != nil {
+		var req *protocol.Request
+		if b != nil {
+			req = b.Request()
+		}
+		return writeResult(inv, protocol.Refused(req, fmt.Errorf("refused the request: %w", err)), cli.ExitUsage)
+	}
+	cfg, err := loadConfig(inv.configPath())
+	if err != nil {
+		return writeResult(inv, protocol.Refused(b.Request(), err), cli.ExitConfig)
+	}
+	res := newAgent(cfg).Serve(ctx, b)
+	return writeResult(inv, res, res.Outcome.ExitCode())
+}
+
+// writeResult prints res and returns the error that exits with code.
+func writeResult(inv *invocation, res *protocol.Result, code int) error {
+	data, err := json.Marshal(res)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(inv.Stdout, "%s\n", data); err != nil {
+		return err
+	}
+	if code == 0 {
+		return nil
+	}
+	return &cli.ExitError{Code: code, Err: fmt.Errorf("%s %s: %s", res.Operation, res.Outcome, res.Error)}
+}
+
+// newAgent is the agent for cfg. Commands it runs (docker, compose,
+// check:) write to stderr, never to the agent's stdout, which carries
+// only data (a Result, a Hello).
+func newAgent(cfg *agent.Config) *agent.Agent {
+	return agent.New(cfg, agent.Options{Runner: execx.ExecRunner{Stdout: os.Stderr}})
+}
+
+// cmdHello prints the agent's Hello for a project: the protocol it speaks
+// and its view of the project. j-cicd runs it in a run's preflight.
+func cmdHello(_ context.Context, inv *invocation, _ *noOpts) error {
+	cfg, err := loadConfig(inv.configPath())
+	if err != nil {
+		return err
+	}
+	h, herr := newAgent(cfg).Hello(inv.Args[0], cli.Version(version))
+	data, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(inv.Stdout, "%s\n", data); err != nil {
+		return err
+	}
+	if herr != nil {
+		return cli.UsageError(herr)
+	}
+	return nil
+}
+
+// cmdCancel stops a request in progress, which rolls it back: what j-cicd
+// sends over a second connection when a deploying run is cancelled.
+func cmdCancel(_ context.Context, inv *invocation, _ *noOpts) error {
+	cfg, err := loadConfig(inv.configPath())
+	if err != nil {
+		return err
+	}
+	project, id := inv.Args[0], inv.Args[1]
+	running, err := newAgent(cfg).Cancel(project, id)
+	if err != nil {
+		return err
+	}
+	if running {
+		fmt.Fprintf(inv.Stderr, "asked request %s of %s to stop; it rolls back what it changed\n", id, project)
+	} else {
+		fmt.Fprintf(inv.Stderr, "request %s of %s is not running (it may have finished)\n", id, project)
 	}
 	return nil
 }
@@ -98,7 +146,7 @@ func cmdRollback(ctx context.Context, inv *invocation, _ *noOpts) error {
 	if err != nil {
 		return err
 	}
-	a := agent.New(cfg, agent.Options{})
+	a := newAgent(cfg)
 	if err := a.Rollback(ctx, inv.Args[0]); err != nil {
 		return fmt.Errorf("rollback failed: %w", err)
 	}
