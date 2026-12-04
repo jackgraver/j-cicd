@@ -56,11 +56,15 @@ type Config struct {
 
 // Step is a single shell command run as part of the pipeline (build, test,
 // lint, etc). Steps run in the order they're declared and the pipeline
-// stops at the first failure.
+// stops at the first failure, except that consecutive steps sharing a
+// Group run at the same time (see StepGroups).
 type Step struct {
 	Name string `yaml:"name,omitempty"`
 	Run  string `yaml:"run"`
 	Dir  string `yaml:"dir,omitempty"`
+	// Group, if set, runs this step together with the consecutive steps
+	// that have the same group. A group's steps must be contiguous.
+	Group string `yaml:"group,omitempty"`
 	// Timeout overrides the config-level timeout for this step. An
 	// explicit 0 means no limit.
 	Timeout *Duration `yaml:"timeout,omitempty"`
@@ -185,6 +189,9 @@ func (c *Config) applyDefaults(revision string) error {
 			step.Name = fmt.Sprintf("step %d", i+1)
 		}
 	}
+	if err := c.validateGroups(); err != nil {
+		return err
+	}
 
 	// refs maps a fully-qualified repository:tag to the index of the image
 	// that claimed it, so two images can't push to the same ref and have
@@ -228,6 +235,61 @@ func (c *Config) applyDefaults(revision string) error {
 		}
 	}
 	return nil
+}
+
+// validateGroups rejects a group whose steps aren't contiguous (almost
+// certainly a mistake: the group would silently become two) and a group
+// with two steps of the same name, which `logs --stage` and the run's
+// stages couldn't tell apart once their output is in the log.
+func (c *Config) validateGroups() error {
+	closed := map[string]bool{} // groups that have ended
+	names := map[string]bool{}  // step names in the current group
+	for i := range c.Steps {
+		step := &c.Steps[i]
+		prev := ""
+		if i > 0 {
+			prev = c.Steps[i-1].Group
+		}
+		if prev != "" && prev != step.Group {
+			closed[prev] = true
+		}
+		if step.Group == "" {
+			continue
+		}
+		if strings.TrimSpace(step.Group) == "" {
+			return fmt.Errorf("steps[%d] (%s): group must not be blank", i, step.Name)
+		}
+		if closed[step.Group] {
+			return fmt.Errorf("steps[%d] (%s): group %q is split by other steps; a group's steps must be listed one after another", i, step.Name, step.Group)
+		}
+		if prev != step.Group {
+			clear(names)
+		}
+		if names[step.Name] {
+			return fmt.Errorf("steps[%d]: group %q has two steps named %q; steps that run together need distinct names", i, step.Group, step.Name)
+		}
+		names[step.Name] = true
+	}
+	return nil
+}
+
+// StepGroups splits the steps into the groups the pipeline runs one after
+// another: each run of consecutive steps with the same group: is one
+// group, and a step without one is a group of its own. Each group is a
+// subslice of c.Steps.
+func (c *Config) StepGroups() [][]Step {
+	var groups [][]Step
+	for i := 0; i < len(c.Steps); {
+		j := i + 1
+		if g := c.Steps[i].Group; g != "" {
+			for j < len(c.Steps) && c.Steps[j].Group == g {
+				j++
+			}
+		}
+		groups = append(groups, c.Steps[i:j:j])
+		i = j
+	}
+	return groups
 }
 
 // StepTimeout returns the effective time limit for a step: its own
