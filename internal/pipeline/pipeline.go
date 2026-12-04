@@ -172,18 +172,18 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 		}
 	}
 
-	for i := range cfg.Steps {
-		step := &cfg.Steps[i]
-		dir := p.projectDir
-		if step.Dir != "" {
-			dir = filepath.Join(p.projectDir, step.Dir)
+	for _, group := range cfg.StepGroups() {
+		if len(group) > 1 {
+			if err := p.runGroup(ctx, cfg, group); err != nil {
+				return err
+			}
+			continue
 		}
+		step := &group[0]
 		p.stage(KindStep, step.Name)
 		p.say("step %s", step.Name)
-		p.opts.Logger.Printf("[%s] %s", step.Name, step.Run)
-		timeout := cfg.StepTimeout(step, DefaultTimeout)
-		if err := p.exec(ctx, timeout, dir, "sh", "-c", step.Run); err != nil {
-			return stageErr(KindStep, step.Name, err, "step %q failed: %v", step.Name, err)
+		if err := p.runStep(ctx, cfg, step, p.opts.Runner, p.opts.Logger); err != nil {
+			return err
 		}
 	}
 
@@ -290,12 +290,31 @@ func (p *Pipeline) pushedDigest(ctx context.Context, img *config.Image) string {
 	return ""
 }
 
+// runStep runs one step's command through runner, logging it to logger.
+func (p *Pipeline) runStep(ctx context.Context, cfg *config.Config, step *config.Step, runner execx.CommandRunner, logger *log.Logger) error {
+	dir := p.projectDir
+	if step.Dir != "" {
+		dir = filepath.Join(p.projectDir, step.Dir)
+	}
+	logger.Printf("[%s] %s", step.Name, step.Run)
+	timeout := cfg.StepTimeout(step, DefaultTimeout)
+	if err := execOn(ctx, runner, timeout, dir, "sh", "-c", step.Run); err != nil {
+		return stageErr(KindStep, step.Name, err, "step %q failed: %v", step.Name, err)
+	}
+	return nil
+}
+
 // exec runs one command under its own deadline, turning an expired
 // deadline into a message that says so rather than the runner's bare
 // "signal: killed".
 func (p *Pipeline) exec(ctx context.Context, timeout time.Duration, dir, name string, args ...string) error {
+	return execOn(ctx, p.opts.Runner, timeout, dir, name, args...)
+}
+
+// execOn is exec through a given runner.
+func execOn(ctx context.Context, runner execx.CommandRunner, timeout time.Duration, dir, name string, args ...string) error {
 	_, err := withDeadline(ctx, timeout, func(ctx context.Context) ([]byte, error) {
-		return nil, p.opts.Runner.Run(ctx, dir, name, args...)
+		return nil, runner.Run(ctx, dir, name, args...)
 	})
 	return err
 }

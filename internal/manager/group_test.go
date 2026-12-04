@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"j-cicd/internal/pipeline"
 	"j-cicd/internal/runlog"
@@ -79,5 +81,86 @@ func TestRecordConcurrentStagesAsBlocks(t *testing.T) {
 	}
 	if want := "before:ok a:failed b:failed c:ok"; strings.Join(stages, " ") != want {
 		t.Errorf("stages = %v, want %s", stages, want)
+	}
+}
+
+const groupFailure = `name: app
+steps:
+  - name: setup
+    run: echo ready
+  - name: slow
+    group: checks
+    run: echo slow-start; sleep 10; echo slow-end
+  - name: broken
+    group: checks
+    run: sleep 0.2; echo broken-out; exit 3
+  - name: after
+    run: echo after
+`
+
+// End to end with real processes: a failing step in a group stops its
+// sibling (well before the sibling's 10s), the run's failure is that step
+// with its own tail, and logs --stage and --grep read each step's block.
+func TestGroupFailureEndToEnd(t *testing.T) {
+	st, target := setup(t, groupFailure)
+	var progress strings.Builder
+	start := time.Now()
+	run, err := Run(context.Background(), st, target, Options{Progress: &progress})
+	if err == nil {
+		t.Fatal("want failure")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("run took %s: the sibling wasn't stopped", d)
+	}
+	got, _ := st.GetRun(run.ID)
+	f := got.Failure
+	if f == nil || f.Kind != "step" || f.Stage != "broken" || f.ExitCode == nil || *f.ExitCode != 3 {
+		t.Fatalf("failure = %+v, want step broken exit 3", f)
+	}
+	if tail := strings.Join(f.Tail, "|"); !strings.HasSuffix(tail, "|broken-out") || strings.Contains(tail, "slow") {
+		t.Errorf("tail = %q, want broken's output only", f.Tail)
+	}
+	var stages []string
+	for _, s := range got.Stages {
+		stages = append(stages, s.Name+":"+s.Status)
+	}
+	if want := "setup:ok slow:failed broken:failed"; strings.Join(stages, " ") != want {
+		t.Errorf("stages = %v, want %s", stages, want)
+	}
+	if !strings.Contains(progress.String(), "• step slow\n• step broken\n") || !strings.Contains(progress.String(), "broken-out\n---") {
+		t.Errorf("concise output:\n%s", progress.String())
+	}
+
+	data, _ := os.ReadFile(st.LogPath(run.ID))
+	out, err := runlog.Filter{Stage: "step slow"}.Apply(data)
+	if err != nil || !strings.Contains(string(out), "slow-start") || strings.Contains(string(out), "broken-out") || strings.Contains(string(out), "\nslow-end") {
+		t.Errorf("--stage 'step slow' = %q (%v), want slow's block only", out, err)
+	}
+	out, _ = runlog.Filter{Grep: regexp.MustCompile("broken-out"), Context: 1}.Apply(data)
+	if strings.Contains(string(out), "slow-start") {
+		t.Errorf("--grep context mixes in the sibling: %q", out)
+	}
+}
+
+// The steps of a group really overlap, and each records its own time.
+func TestGroupStepsOverlap(t *testing.T) {
+	st, target := setup(t, `name: app
+steps:
+  - {name: a, group: g, run: sleep 1}
+  - {name: b, group: g, run: sleep 1}
+`)
+	start := time.Now()
+	run, err := Run(context.Background(), st, target, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 1800*time.Millisecond {
+		t.Errorf("two 1s steps in a group took %s", d)
+	}
+	got, _ := st.GetRun(run.ID)
+	for _, s := range got.Stages {
+		if s.Status != "ok" || s.Seconds < 0.9 || s.Seconds > 1.7 {
+			t.Errorf("stage %+v, want ok at about 1s", s)
+		}
 	}
 }

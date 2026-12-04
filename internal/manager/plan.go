@@ -78,8 +78,8 @@ func (p *Plan) Describe() string {
 	if p.Branch != "" && p.Revision != "" {
 		fmt.Fprintf(&b, "  pin:     j-cicd deploy %s --commit %s ships exactly this commit, even if the branch moves\n", p.Project, p.Revision)
 	}
-	for i, s := range p.Steps {
-		fmt.Fprintf(&b, "  step %d:  %s: %s\n", i+1, s.Name, s.Run)
+	for _, line := range pipeline.DescribeSteps(p.Steps) {
+		fmt.Fprintf(&b, "  %s\n", line)
 	}
 	for _, img := range p.Images {
 		action := "build"

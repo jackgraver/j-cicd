@@ -110,9 +110,7 @@ func PlanCheck(ctx context.Context, st *store.Store, t Target, ref string) (*Pla
 		defer prep.cleanup()
 		cfg = prep.cfg
 	}
-	for _, s := range cfg.Steps {
-		plan.Steps = append(plan.Steps, pipeline.PlanStep{Name: s.Name, Run: s.Run, Dir: s.Dir})
-	}
+	plan.Steps = append(plan.Steps, pipeline.PlanSteps(cfg)...)
 	return plan, nil
 }
 
