@@ -39,8 +39,10 @@ func bundle(t *testing.T, req *protocol.Request, payload map[string]string) *pro
 	return b
 }
 
+// imagesRequest is a deploy of refs as the build host sends it, revision
+// included (newRequest always sets it).
 func imagesRequest(refs []string, compose string) (*protocol.Request, map[string]string) {
-	req := &protocol.Request{Protocol: protocol.Version, RequestID: "r1", Operation: protocol.OpDeploy, Project: "st", Kind: protocol.KindImages}
+	req := &protocol.Request{Protocol: protocol.Version, RequestID: "r1", Operation: protocol.OpDeploy, Project: "st", Kind: protocol.KindImages, Revision: "c1"}
 	for _, r := range refs {
 		req.Images = append(req.Images, protocol.Image{Ref: r})
 	}
@@ -57,7 +59,7 @@ func TestDoDeploysImagesWithTheBundledComposeFile(t *testing.T) {
 	a := testAgent(cfg, docker)
 	req, payload := imagesRequest([]string{beV1, feV1}, "services: v1\n")
 	res := a.Serve(context.Background(), bundle(t, req, payload))
-	if res.Outcome != protocol.OutcomeCommitted || res.PhaseReached != protocol.PhaseHealthy || res.RequestID != "r1" || res.Kind != protocol.KindImages {
+	if res.Outcome != protocol.OutcomeCommitted || res.PhaseReached != protocol.PhaseHealthy || res.RequestID != "r1" || res.Kind != protocol.KindImages || res.Revision != "c1" {
 		t.Fatalf("result = %+v", res)
 	}
 	// backend and frontend, first deploys, plus the compose file.

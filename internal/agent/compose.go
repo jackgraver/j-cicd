@@ -64,7 +64,9 @@ func parseRef(ref string) (repo, tag, digest string, err error) {
 // green deploy, production unchanged).
 func (t *composeTarget) Want(req *Request) (Releases, error) {
 	p := t.proj
-	if len(req.Files) > 0 || req.Artifacts != nil || req.Revision != "" {
+	// Revision is allowed: the build host sends it with every deploy, and
+	// it is recorded in the result. Only files mark an artifacts request.
+	if len(req.Files) > 0 || req.Artifacts != nil {
 		return nil, fmt.Errorf("project %q runs compose services, so it is deployed with images, not artifacts", p.Name)
 	}
 	if len(req.Images) == 0 {
