@@ -1,0 +1,35 @@
+{
+  "protocol": 2,
+  "request_id": "20261203-101500-ab12cd",
+  "operation": "deploy",
+  "project": "simple-track",
+  "outcome": "rolled_back",
+  "phase_reached": "applying",
+  "failed_phase": "applying",
+  "error": "service backend: container 3f2a9c1b0d4e is unhealthy",
+  "recovered": {
+    "request_id": "20261202-221000-77aa01",
+    "phase": "healthy",
+    "outcome": "committed"
+  },
+  "open_journal": null,
+  "components": [
+    {
+      "name": "backend",
+      "changed": true,
+      "from": {
+        "ref": "ghcr.io/jackgraver/st-backend@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "tag": "51d2a0e9c3f7"
+      },
+      "to": {
+        "ref": "ghcr.io/jackgraver/st-backend@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "tag": "7fc0b4b12345"
+      },
+      "running": {
+        "ref": "ghcr.io/jackgraver/st-backend@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "tag": "51d2a0e9c3f7"
+      }
+    }
+  ],
+  "duration_seconds": 41.2
+}

@@ -26,8 +26,10 @@ import (
 // Options configure the dashboard.
 type Options struct {
 	Store *store.Store
-	// Launch starts a background run of project. It returns once the run
-	// is launched, not when it finishes.
+	// Launch starts a background run of project: a release (deploy, or a
+	// build and push for a project with nothing to deploy) with push, else
+	// a build that publishes nothing. It returns once the run is launched,
+	// not when it finishes.
 	Launch func(project string, push bool) error
 	// Rollback starts a background rollback of project's last deploy,
 	// returning once it's launched. Nil hides the action.
@@ -308,7 +310,7 @@ func (m *model) startRun(push bool) {
 			m.setFlash("launch failed: "+err.Error(), true)
 			return nil
 		}
-		what := "build+push"
+		what := "release"
 		if !push {
 			what = "build (no push)"
 		}
@@ -320,9 +322,9 @@ func (m *model) startRun(push bool) {
 		launch()
 		return
 	}
-	// Pushing publishes images a VPS may deploy, so it takes a second key.
+	// A release publishes images and deploys them, so it takes a second key.
 	m.confirm = &confirmation{
-		prompt: fmt.Sprintf("Build and PUSH %s? [y/N]", p.Name),
+		prompt: fmt.Sprintf("Release %s: build, PUSH and deploy it? [y/N]", p.Name),
 		action: launch,
 	}
 }
@@ -473,7 +475,7 @@ func (m *model) viewFooter() string {
 	if m.log != nil {
 		keys = "↑↓/pgup/pgdn scroll · g/G top/bottom · F follow · x cancel run · esc back"
 	} else {
-		keys = "↑↓ select · tab pane · enter open · o latest log · r run+push · b build only · R rollback · x cancel · q quit"
+		keys = "↑↓ select · tab pane · enter open · o latest log · r release · b build only · R rollback · x cancel · q quit"
 	}
 	return truncate(line, m.width) + "\n" + styleDim.Render(truncate(keys, m.width))
 }
@@ -538,7 +540,7 @@ func (m *model) viewRuns(w, h int) string {
 	}
 	lines := []string{styleTitle.Render(truncate(p.Name, w)) + styleDim.Render(truncate("  "+p.Dir, w-lipgloss.Width(p.Name)))}
 	if len(m.runs) == 0 {
-		lines = append(lines, "", styleDim.Render("No runs yet — press r to run+push, b to build only."))
+		lines = append(lines, "", styleDim.Render("No runs yet — press r to release, b to build only."))
 		return strings.Join(lines, "\n")
 	}
 

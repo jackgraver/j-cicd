@@ -31,6 +31,9 @@ type App[I any] struct {
 	// partly set). j-cicd uses it to print the error as a JSON object
 	// when --json was asked for. The error is returned either way.
 	UsageFailed func(inv I, args []string, parsed bool, err error)
+	// Validate, if set, checks the shared flags once parsed, before the
+	// command's own Validate; an error is a usage error like a bad flag.
+	Validate func(inv I) error
 	// Context makes the context of a command with Interrupt set; nil
 	// means signal handling is left to the process defaults.
 	Context func() (context.Context, context.CancelFunc)
@@ -136,6 +139,11 @@ func (a *App[I]) parse(c *Command[I], args []string) (I, any, error) {
 	call.set = map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { call.set[canonical[f.Name]] = true })
 
+	if a.Validate != nil {
+		if err := a.Validate(inv); err != nil {
+			return fail(true, err)
+		}
+	}
 	if v, ok := opts.(Validator[I]); ok {
 		if err := v.Validate(inv); err != nil {
 			// A usage error, unless it already says how to exit.

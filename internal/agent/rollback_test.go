@@ -2,10 +2,10 @@ package agent
 
 import (
 	"context"
+	"os"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 func withPreDeploy(t *testing.T, cmd string) *Config {
@@ -64,9 +64,9 @@ func TestFailedPreDeployChangesNothing(t *testing.T) {
 	if ups := docker.composeCalls("up"); len(ups) != 0 {
 		t.Errorf("containers were touched: %q", ups)
 	}
-	be := state(t, cfg).Services["backend"]
-	if be.Current != beV1Digest || be.LastResult != resultPreDeployFailed {
-		t.Errorf("backend state = %+v", be)
+	st := state(t, cfg)
+	if st.Components["backend"].Current.Ref != beV1Digest || st.Last.Outcome != OutcomeAborted || st.Last.FailedPhase != PhaseStaged {
+		t.Errorf("state = %s", js(st))
 	}
 }
 
@@ -108,8 +108,8 @@ func TestRollbackRevertsOnlyTheLastDeploy(t *testing.T) {
 	if want := "J_CICD_RELEASE=backend=c1"; len(docker.preDeployCalls()) != 1 || !strings.Contains(docker.preDeployCalls()[0], want) {
 		t.Errorf("pre_deploy calls = %q, want one with %s", docker.preDeployCalls(), want)
 	}
-	be := state(t, cfg).Services["backend"]
-	if be.Current != beV1Digest || be.CurrentTag != "c1" || be.Previous != beV2Digest || be.PreviousTag != "c2" {
+	be := state(t, cfg).Components["backend"]
+	if be.Current.Ref != beV1Digest || be.Current.Tag != "c1" || be.Previous.Ref != beV2Digest || be.Previous.Tag != "c2" {
 		t.Errorf("backend state = %+v", be)
 	}
 
@@ -117,7 +117,7 @@ func TestRollbackRevertsOnlyTheLastDeploy(t *testing.T) {
 	if err := a.Rollback(context.Background(), "st"); err != nil {
 		t.Fatalf("second Rollback: %v", err)
 	}
-	if got := state(t, cfg).Services["backend"].Current; got != beV2Digest {
+	if got := state(t, cfg).Components["backend"].Current.Ref; got != beV2Digest {
 		t.Errorf("after undoing the rollback backend = %s, want %s", got, beV2Digest)
 	}
 }
@@ -140,7 +140,7 @@ func TestRollbackToUnhealthyReleaseReturnsToCurrent(t *testing.T) {
 	if got := docker.running["BACKEND_IMAGE"]; got != beV2Digest {
 		t.Errorf("backend running %s, want it back on %s", got, beV2Digest)
 	}
-	if be := state(t, cfg).Services["backend"]; be.Current != beV2Digest || be.Previous != beV1Digest {
+	if be := state(t, cfg).Components["backend"]; be.Current.Ref != beV2Digest || be.Previous.Ref != beV1Digest {
 		t.Errorf("backend state = %+v", be)
 	}
 }
@@ -162,29 +162,28 @@ func TestRollbackNeedsAPreviousRelease(t *testing.T) {
 	}
 }
 
-func TestRollbackOfStateWithoutCurrentSince(t *testing.T) {
-	// State written before current_since existed (like simple-track's
-	// live state) falls back to each service's last deploy time.
+func TestRollbackOfMigratedV1State(t *testing.T) {
+	// v1 state written before current_since existed (like simple-track's
+	// live state): the first rollback after the upgrade reverts what v1's
+	// would have, the service deployed last.
 	cfg, docker := testConfig(t), &fakeDocker{}
-	a := testAgent(cfg, docker)
-	for _, refs := range [][]string{{beV1, feV1}, {beV2}} {
-		if err := a.Deploy(context.Background(), "st", refs, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	st := state(t, cfg)
-	for _, ss := range st.Services {
-		ss.CurrentSince = time.Time{}
-	}
-	if err := st.save(cfg.StateDir, "st"); err != nil {
+	v1 := `{"services": {
+	  "backend":  {"current": "` + beV2Digest + `", "current_tag": "c2", "previous": "` + beV1Digest + `", "previous_tag": "c1", "last_deploy": "2026-11-15T22:57:19Z", "last_result": "healthy"},
+	  "frontend": {"current": "` + feV1Digest + `", "current_tag": "c1", "last_deploy": "2026-11-12T18:03:44Z", "last_result": "healthy"}}}`
+	if err := os.WriteFile(statePath(cfg.StateDir, "st"), []byte(v1), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	docker.calls = nil
-
-	if err := a.Rollback(context.Background(), "st"); err != nil {
+	if err := testAgent(cfg, docker).Rollback(context.Background(), "st"); err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
-	if ups := docker.composeCalls("up"); len(ups) != 1 || !strings.HasSuffix(ups[0], "up -d --no-deps backend") {
+	if ups := docker.composeCalls("up"); len(ups) != 1 || !strings.HasSuffix(ups[0], "up -d --no-deps backend") || !strings.Contains(ups[0], "FRONTEND_IMAGE="+feV1Digest) {
 		t.Errorf("up calls = %q, want only the backend (the last deploy's service)", ups)
+	}
+	st := state(t, cfg)
+	if st.Version != 2 || st.Components["backend"].Current.Ref != beV1Digest || st.Components["frontend"].Current.Ref != feV1Digest {
+		t.Errorf("state = %s", js(st))
+	}
+	if kept, err := os.ReadFile(statePath(cfg.StateDir, "st") + ".v1"); err != nil || string(kept) != v1 {
+		t.Errorf("v1 copy = %q, %v", kept, err)
 	}
 }

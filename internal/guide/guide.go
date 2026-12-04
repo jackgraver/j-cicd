@@ -13,14 +13,19 @@ var text string
 // Text returns the guide.
 func Text() string { return text }
 
-// shortEnd is the heading that ends the summary at the top of the guide.
-const shortEnd = "\n## Rules"
+// shortStart is the heading of the summary at the top of the guide; the
+// next heading ends it.
+const shortStart = "\n## Short version\n"
 
 // Short returns just the summary at the top of the guide, which covers most
 // sessions and points to the rest by topic.
 func Short() string {
-	if i := strings.Index(text, shortEnd); i >= 0 {
-		return text[:i+1]
+	start := strings.Index(text, shortStart)
+	if start < 0 {
+		return text
+	}
+	if end := strings.Index(text[start+len(shortStart):], "\n## "); end >= 0 {
+		return text[:start+len(shortStart)+end+1]
 	}
 	return text
 }

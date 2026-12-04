@@ -1,0 +1,27 @@
+{
+  "protocol": 2,
+  "agent_version": "7fc0b4b",
+  "project": {
+    "name": "simple-track",
+    "kind": "images",
+    "components": [
+      {
+        "name": "backend",
+        "repository": "ghcr.io/jackgraver/st-backend"
+      },
+      {
+        "name": "frontend",
+        "repository": "ghcr.io/jackgraver/st-frontend"
+      }
+    ],
+    "timeout_seconds": 900,
+    "health_timeout_seconds": 90,
+    "worst_case_seconds": 1830
+  },
+  "open_journal": {
+    "request_id": "20261203-090000-aaaaaa",
+    "operation": "deploy",
+    "phase": "applying",
+    "in_progress": false
+  }
+}

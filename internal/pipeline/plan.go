@@ -16,7 +16,7 @@ type Plan struct {
 	// Artifacts are the files the steps must produce.
 	Artifacts []PlanArtifact `json:"artifacts,omitempty"`
 	// Deploy is nil when the run wouldn't deploy (no deploy: section,
-	// --no-push or --no-deploy); Skipped then says why.
+	// a build rather than a deploy); Skipped then says why.
 	Deploy  *PlanDeploy `json:"deploy,omitempty"`
 	Skipped []string    `json:"skipped,omitempty"`
 	// Problems are things that would make the run fail or be refused.
@@ -79,10 +79,8 @@ func (p *Pipeline) Plan(cfg *config.Config) Plan {
 
 	switch {
 	case cfg.Deploy == nil:
-	case !p.opts.Push:
-		plan.Skipped = append(plan.Skipped, "deploy (--no-push: a build-only run publishes nothing)")
-	case !p.opts.Deploy:
-		plan.Skipped = append(plan.Skipped, "deploy (--no-deploy)")
+	case !p.opts.Push || !p.opts.Deploy:
+		plan.Skipped = append(plan.Skipped, "deploy (build: use deploy to deploy)")
 	default:
 		refs, err := p.deployRefs(cfg)
 		if err != nil {

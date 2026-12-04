@@ -90,9 +90,9 @@ func TestFailedPreSwapChangesNothing(t *testing.T) {
 	if got, want := docker.steps(), []string{"pull", "pre_deploy", "pre_swap"}; !slices.Equal(got, want) {
 		t.Errorf("steps = %v, want %v (no swap, no rm for a plain failure)", got, want)
 	}
-	ss := state(t, cfg).Services["backend"]
-	if ss.Current != beV1Digest || ss.LastResult != resultPreSwapFailed || ss.LastAttempt != beV2 {
-		t.Errorf("backend state = %+v", ss)
+	st := state(t, cfg)
+	if st.Components["backend"].Current.Ref != beV1Digest || st.Last.Outcome != OutcomeAborted || st.Last.Components[0].To.Ref != beV2Digest {
+		t.Errorf("state = %s", js(st))
 	}
 }
 

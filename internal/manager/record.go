@@ -12,6 +12,7 @@ import (
 
 	"j-cicd/internal/config"
 	"j-cicd/internal/pipeline"
+	"j-cicd/internal/protocol"
 	"j-cicd/internal/runlog"
 	"j-cicd/internal/store"
 )
@@ -142,6 +143,12 @@ func failureOf(ctx context.Context, err error, tail []string) *store.RunFailure 
 			f.ExitCode = &code
 		}
 	}
+	var ae *pipeline.AgentError
+	if errors.As(err, &ae) {
+		if kind := agentFailureKind(ae); kind != "" {
+			f.Kind = kind
+		}
+	}
 	var ce *ConfigError
 	switch {
 	case ctx.Err() != nil:
@@ -150,6 +157,66 @@ func failureOf(ctx context.Context, err error, tail []string) *store.RunFailure 
 		f.Kind = store.FailureConfig
 	}
 	return f
+}
+
+// agentFailureKind is the failure kind of a deploy or rollback the agent
+// didn't complete, from its outcome, or "" to keep the stage's own kind.
+// A rollback whose new release failed and was reverted is still just a
+// failed rollback; one that couldn't be reverted is rollback-failed either
+// way.
+func agentFailureKind(ae *pipeline.AgentError) string {
+	if ae.Result == nil {
+		return store.FailureDeployOutcomeUnknown
+	}
+	switch ae.Result.Outcome {
+	case protocol.OutcomeRollbackFailed, protocol.OutcomeFailedInPlace:
+		return store.FailureRollbackFailed
+	case protocol.OutcomeUncommitted:
+		return store.FailureDeployUncommitted
+	}
+	if ae.Operation != protocol.OpDeploy {
+		return ""
+	}
+	switch ae.Result.Outcome {
+	case protocol.OutcomeAborted:
+		return store.FailureDeployAborted
+	case protocol.OutcomeRolledBack:
+		return store.FailureDeployRolledBack
+	}
+	return ""
+}
+
+// recordAgent records in run how the agent says its deploy or rollback
+// ended: its Result, or, when a request got no answer (err), that the
+// outcome is unknown, and where to ask.
+func recordAgent(run *store.Run, res *protocol.Result, err error, d *config.Deploy) {
+	if a := runAgent(res, d); a != nil {
+		run.Agent = a
+		return
+	}
+	var ae *pipeline.AgentError
+	if d != nil && errors.As(err, &ae) && ae.Result == nil {
+		run.Agent = &store.RunAgent{Host: d.Target(), Project: d.Project, Outcome: "unknown", Error: ae.Error()}
+	}
+}
+
+// runAgent is the agent's answer as a run records it.
+func runAgent(res *protocol.Result, d *config.Deploy) *store.RunAgent {
+	if res == nil || d == nil {
+		return nil
+	}
+	rel := func(r *protocol.Release) *store.RunRelease {
+		if r == nil {
+			return nil
+		}
+		return &store.RunRelease{Ref: r.Ref, Tag: r.Tag}
+	}
+	a := &store.RunAgent{Host: d.Target(), Project: d.Project, Outcome: string(res.Outcome),
+		PhaseReached: string(res.PhaseReached), FailedPhase: string(res.FailedPhase), Error: res.Error}
+	for _, c := range res.Components {
+		a.Components = append(a.Components, store.RunComponent{Name: c.Name, Changed: c.Changed, From: rel(c.From), To: rel(c.To), Running: rel(c.Running)})
+	}
+	return a
 }
 
 // recordResult records what a pipeline produced in run. It and runStages

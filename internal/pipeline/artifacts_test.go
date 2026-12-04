@@ -1,8 +1,6 @@
 package pipeline
 
 import (
-	"archive/tar"
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -13,6 +11,7 @@ import (
 	"testing"
 
 	"j-cicd/internal/config"
+	"j-cicd/internal/protocol"
 )
 
 // artifactProject writes the files an artifacts config expects and loads
@@ -49,7 +48,7 @@ func sha(s string) string {
 func runIn(t *testing.T, dir string, runner *fakeRunner, cfg *config.Config, o runOpts) (Result, error) {
 	t.Helper()
 	p := New(dir, Options{
-		Push: o.push, Deploy: o.deploy, Revision: o.revision, DeployDirty: o.deployDirty,
+		Push: o.push, Deploy: o.deploy, Revision: o.revision,
 		Runner: runner, Logger: log.New(io.Discard, "", 0),
 	})
 	return p.Run(t.Context(), cfg)
@@ -64,27 +63,19 @@ func TestArtifactsDeploySendsFilesByHash(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	want := "ssh -o BatchMode=yes -- vps j-cicd-agent deploy 'tool' 'tool@sha256:" + sha("tool v2") +
-		"' 'tool-agent@sha256:" + sha("agent v2") + "' '--artifacts-stdin' '--revision' '" + rev + "'"
-	if last := runner.calls[len(runner.calls)-1]; last != want {
-		t.Errorf("deploy command:\n got %q\nwant %q", last, want)
+	if last := runner.calls[len(runner.calls)-1]; last != "ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -- vps j-cicd-agent 'request'" {
+		t.Errorf("deploy command = %q", last)
 	}
-	// The stdin is a tar with each file under its artifact name.
-	got := map[string]string{}
-	tr := tar.NewReader(bytes.NewReader(runner.stdin))
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatalf("reading sent tar: %v", err)
-		}
-		body, _ := io.ReadAll(tr)
-		got[h.Name] = string(body)
+	// The bundle declares each file by name and hash, and carries it.
+	req, payload := runner.agent.Last()
+	if req == nil || req.Kind != protocol.KindFiles || req.Revision != rev || len(req.Files) != 2 {
+		t.Fatalf("request = %+v", req)
 	}
-	if got["tool"] != "tool v2" || got["tool-agent"] != "agent v2" || len(got) != 2 {
-		t.Errorf("sent %v", got)
+	for i, want := range []struct{ name, content string }{{"tool", "tool v2"}, {"tool-agent", "agent v2"}} {
+		f := req.Files[i]
+		if f.Name != want.name || f.SHA256 != sha(want.content) || f.Size != int64(len(want.content)) || payload[f.Path] != want.content {
+			t.Errorf("file %d = %+v, sent %q", i, f, payload[f.Path])
+		}
 	}
 	if arts := res.Artifacts; len(arts) != 2 || arts[0].SHA256 != sha("tool v2") || arts[0].Size != 7 {
 		t.Errorf("Artifacts = %+v", arts)
@@ -101,9 +92,12 @@ func TestArtifactsDeployLocalRunsAgentThroughSh(t *testing.T) {
 	if _, err := runIn(t, dir, runner, cfg, deployAll); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	want := "sh -c J_CICD_AGENT_CONFIG=$HOME/a.yaml j-cicd-agent deploy 'tool' 'tool@sha256:" + sha("a") + "' '--artifacts-stdin' '--revision' '" + rev + "'"
+	want := "sh -c J_CICD_AGENT_CONFIG=$HOME/a.yaml j-cicd-agent 'request'"
 	if last := runner.calls[len(runner.calls)-1]; last != want {
 		t.Errorf("deploy command:\n got %q\nwant %q", last, want)
+	}
+	if req, _ := runner.agent.Last(); len(req.Files) != 1 || req.Files[0].Ref().String() != "tool@sha256:"+sha("a") {
+		t.Errorf("request = %+v", req)
 	}
 	if len(sshCalls(runner.calls)) != 0 {
 		t.Errorf("a local deploy ran ssh: %v", runner.calls)
@@ -156,7 +150,9 @@ func TestRollbackLocal(t *testing.T) {
 	if err := p.Rollback(t.Context(), cfg); err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
-	if want := "sh -c j-cicd-agent rollback 'tool'"; runner.calls[0] != want {
-		t.Errorf("rollback command = %q, want %q", runner.calls[0], want)
+	want := []string{"sh -c j-cicd-agent 'hello' 'tool'", "sh -c j-cicd-agent 'request'"}
+	assertCalls(t, runner.calls, want)
+	if req, payload := runner.agent.Last(); req.Operation != protocol.OpRollback || req.Project != "tool" || req.Kind != protocol.KindFiles || len(payload) != 0 {
+		t.Errorf("request = %+v", req)
 	}
 }

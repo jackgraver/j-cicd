@@ -1,0 +1,26 @@
+# Resolves deploys a reboot interrupted, at boot rather than at the next
+# deploy (ADR 0001, decision 2). Optional: without it, the next deploy,
+# rollback or `j-cicd-agent recover` resolves them, and `status` shows
+# them meanwhile.
+#
+# Install as a system unit, with User= and the paths set to the agent's:
+#
+#   sudo cp contrib/j-cicd-agent-recover.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable j-cicd-agent-recover.service
+[Unit]
+Description=Resolve j-cicd-agent deploys interrupted by a reboot
+# Recovery may restart containers, so docker must be up first.
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=deploy
+Environment=J_CICD_AGENT_CONFIG=/home/deploy/.config/j-cicd-agent.yaml
+ExecStart=/home/deploy/.local/bin/j-cicd-agent recover --all
+# A revert waits for health checks: up to each project's timeout.
+TimeoutStartSec=1h
+
+[Install]
+WantedBy=multi-user.target

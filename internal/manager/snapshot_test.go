@@ -3,12 +3,15 @@ package manager
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"j-cicd/internal/execx"
+	"j-cicd/internal/protocol/protocoltest"
 	"j-cicd/internal/store"
 )
 
@@ -17,6 +20,7 @@ import (
 // Run returns).
 type recordingRunner struct {
 	calls []recordedCall
+	agent protocoltest.Agent
 }
 
 type recordedCall struct {
@@ -33,6 +37,18 @@ func (r *recordingRunner) Run(ctx context.Context, dir, name string, args ...str
 		}
 	}
 	r.calls = append(r.calls, c)
+	return nil
+}
+
+func (r *recordingRunner) Stream(ctx context.Context, c execx.Cmd) error {
+	r.calls = append(r.calls, recordedCall{dir: c.Dir, cmd: strings.Join(append([]string{c.Name}, c.Args...), " ")})
+	if protocoltest.Subcommand(c) != "" {
+		_, err := r.agent.Stream(ctx, c)
+		return err
+	}
+	if c.Stdin != nil {
+		io.Copy(io.Discard, c.Stdin)
+	}
 	return nil
 }
 
@@ -131,7 +147,7 @@ func TestReleaseBranchBuildsCommittedBranchNotWorkingTree(t *testing.T) {
 	}
 
 	// Tagged and deployed as main's commit, even though the working
-	// tree is dirty, and with no --deploy-dirty.
+	// tree is dirty.
 	if run.Revision != mainRev {
 		t.Errorf("revision = %q, want %q", run.Revision, mainRev)
 	}
@@ -139,8 +155,8 @@ func TestReleaseBranchBuildsCommittedBranchNotWorkingTree(t *testing.T) {
 	if !strings.Contains(build.cmd, "registry.example.com/app:"+mainRev) || !strings.Contains(build.cmd, snap) {
 		t.Errorf("build = %q", build.cmd)
 	}
-	if deploy := r.find(t, "ssh"); !strings.Contains(deploy.cmd, "'registry.example.com/app:"+mainRev+"'") {
-		t.Errorf("deploy = %q", deploy.cmd)
+	if req, _ := r.agent.Last(); req == nil || len(req.Images) != 1 || req.Images[0].Ref != "registry.example.com/app:"+mainRev || req.RequestID != run.ID {
+		t.Errorf("deploy request = %+v", req)
 	}
 
 	// The snapshot is cleaned up, and the user's repo is left as it was.

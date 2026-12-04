@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,8 +183,27 @@ func TestPlanReportsRefusedDeploy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Problems) != 1 || !strings.Contains(plan.Problems[0], "cannot deploy") || plan.Deploy != nil {
-		t.Errorf("plan = %+v, want the deploy refused (no git revision)", plan)
+	if len(plan.Problems) != 1 || !strings.Contains(plan.Problems[0], "deploy needs branch:") || plan.Deploy != nil {
+		t.Errorf("plan = %+v, want the deploy refused (no branch:)", plan)
+	}
+	// A build of the same working tree is fine: only a deploy needs a
+	// release branch.
+	if plan, err := MakePlan(context.Background(), st, target, Options{Push: true}); err != nil || len(plan.Problems) != 0 {
+		t.Errorf("build plan = %+v, %v", plan, err)
+	}
+}
+
+// A deploy without branch: is refused before anything runs, whatever
+// state the working tree is in: there is no --deploy-dirty any more.
+func TestRunRefusesAWorkingTreeDeploy(t *testing.T) {
+	st, target := setup(t, "name: app\nsteps:\n  - name: test\n    run: make test\nimages:\n  - repository: r.example.com/app\ndeploy:\n  host: vps\n")
+	r := &recordingRunner{}
+	_, err := Run(context.Background(), st, target, Options{Push: true, Deploy: true, Runner: r})
+	if !errors.Is(err, ErrNoBranch) {
+		t.Errorf("err = %v, want ErrNoBranch", err)
+	}
+	if len(r.calls) != 0 {
+		t.Errorf("ran %+v before refusing", r.calls)
 	}
 }
 

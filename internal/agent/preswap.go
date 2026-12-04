@@ -43,44 +43,50 @@ func (h *PreSwap) validate(p *Project) error {
 	return nil
 }
 
-// preSwap runs the project's pre_swap command, if it has one and its
-// service is among those about to change, as a one-off container of the
-// new release. Its output streams into the deploy's like any other
-// command's.
-func (a *Agent) preSwap(ctx context.Context, proj *Project, st *State, changed []release) error {
-	h := proj.PreSwap
+// PreSwapName names the pre_swap container if the plan runs one: the
+// project has a pre_swap whose service is among those about to change.
+// Named, so it can be found and stopped if it has to be.
+func (t *composeTarget) PreSwapName(p Plan) string {
+	h := t.proj.PreSwap
 	if h == nil {
-		return nil
+		return ""
 	}
-	i := slices.IndexFunc(changed, func(r release) bool { return r.svc.Name == h.Service })
-	if i < 0 {
-		a.log.Printf("pre_swap: skipped, %s is not changing", h.Service)
-		return nil
+	if _, ok := p.change(h.Service); !ok {
+		t.a.log.Printf("pre_swap: skipped, %s is not changing", h.Service)
+		return ""
 	}
+	return t.proj.Name + "-pre-swap-" + t.a.now().UTC().Format("20060102-150405")
+}
 
+// PreSwap runs the project's pre_swap command as a one-off container of
+// the new release, named name. Its output streams into the deploy's like
+// any other command's.
+func (t *composeTarget) PreSwap(ctx context.Context, p Plan, name string) error {
+	h := t.proj.PreSwap
+	if h == nil || name == "" {
+		return nil
+	}
 	hctx, cancel := ctx, context.CancelFunc(func() {})
 	if h.Timeout != nil && h.Timeout.Duration > 0 {
 		hctx, cancel = context.WithTimeout(ctx, h.Timeout.Duration)
 	}
 	defer cancel()
 
-	// Named, so it can be found and removed if it has to be stopped.
-	name := proj.Name + "-pre-swap-" + a.now().UTC().Format("20060102-150405")
-	env := imageEnv(proj, st, changed, func(r release) string { return r.digest })
+	rs := p.to()
 	// --no-deps: like the deploy's `up`, never start or recreate anything
 	// else (a dependency the new compose file changed, say). A database
 	// that isn't running makes the command fail, which stops the deploy.
 	// -T: there is no terminal on the other end of the ssh session.
 	args := append([]string{"run", "--rm", "--no-deps", "-T", "--name", name, h.Service}, h.Command...)
 	what := strings.Join(h.Command, " ")
-	a.log.Printf("pre_swap: running %q in %s %s", what, h.Service, label(changed[i]))
-	err := a.compose(hctx, proj, env, args...)
+	t.a.log.Printf("pre_swap: running %q in %s %s", what, h.Service, rs[h.Service].Label())
+	err := t.a.compose(hctx, t.withCompose(rs[ComposeComponent]), imageEnv(t.proj, rs), args...)
 	if err == nil {
-		a.log.Printf("pre_swap: %q succeeded", what)
+		t.a.log.Printf("pre_swap: %q succeeded", what)
 		return nil
 	}
 	if hctx.Err() != nil {
-		a.stopPreSwap(context.WithoutCancel(ctx), name)
+		t.a.stopPreSwap(context.WithoutCancel(ctx), name)
 	}
 	switch {
 	case ctx.Err() != nil: // the whole deploy was cancelled or ran out of time

@@ -8,10 +8,12 @@ import (
 	"j-cicd/internal/store"
 )
 
-func TestHistoryLastConflictsWithLimit(t *testing.T) {
-	for _, args := range [][]string{{"--last", "-n", "5"}, {"--limit=5", "--last"}} {
-		if _, _, err := dispatch(t, append([]string{"history"}, args...)...); cli.ExitCode(err) != cli.ExitUsage {
-			t.Errorf("history %q: err = %v, want usage error", args, err)
+func TestHistoryAndLogsDroppedFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"history", "--last"}, {"history", "--limit=5"}, {"logs", "x", "--plain"},
+	} {
+		if _, _, err := dispatch(t, args...); cli.ExitCode(err) != cli.ExitUsage {
+			t.Errorf("%q: err = %v, want usage error", args, err)
 		}
 	}
 }

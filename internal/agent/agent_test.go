@@ -142,9 +142,10 @@ func TestFirstDeployPullsStartsAndRecords(t *testing.T) {
 		t.Errorf("commands:\n got %q\nwant %q", got, want)
 	}
 
-	be := state(t, cfg).Services["backend"]
-	if be.Current != beV1Digest || be.CurrentTag != "c1" || be.Previous != "" || be.LastResult != resultHealthy {
-		t.Errorf("backend state = %+v", be)
+	st := state(t, cfg)
+	be := st.Components["backend"]
+	if be.Current.Ref != beV1Digest || be.Current.Tag != "c1" || be.Previous != nil || st.Last.Outcome != OutcomeCommitted {
+		t.Errorf("state = %s", js(st))
 	}
 }
 
@@ -165,8 +166,8 @@ func TestDeployPinsUntouchedServices(t *testing.T) {
 	if len(up) != 1 || !strings.Contains(up[0], "FRONTEND_IMAGE="+feV1Digest) || !strings.HasSuffix(up[0], "--no-deps backend") {
 		t.Errorf("up = %q", up)
 	}
-	be := state(t, cfg).Services["backend"]
-	if be.Current != beV2Digest || be.CurrentTag != "c2" || be.Previous != beV1Digest || be.PreviousTag != "c1" {
+	be := state(t, cfg).Components["backend"]
+	if be.Current.Ref != beV2Digest || be.Current.Tag != "c2" || be.Previous.Ref != beV1Digest || be.Previous.Tag != "c1" {
 		t.Errorf("backend state = %+v, want current c2, previous c1", be)
 	}
 }
@@ -200,9 +201,10 @@ func TestUnhealthyReleaseRollsBack(t *testing.T) {
 	if got := docker.running["BACKEND_IMAGE"]; got != beV1Digest {
 		t.Errorf("backend running %s after rollback, want %s", got, beV1Digest)
 	}
-	be := state(t, cfg).Services["backend"]
-	if be.Current != beV1Digest || be.CurrentTag != "c1" || be.LastAttempt != beV2 || be.LastResult != resultRolledBack {
-		t.Errorf("backend state = %+v", be)
+	st := state(t, cfg)
+	be := st.Components["backend"]
+	if be.Current.Ref != beV1Digest || be.Current.Tag != "c1" || st.Last.Outcome != OutcomeRolledBack || st.Last.Components[0].To.Ref != beV2Digest {
+		t.Errorf("state = %s", js(st))
 	}
 }
 
@@ -219,7 +221,7 @@ func TestFailedRollbackIsLoud(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "ROLLBACK FAILED") {
 		t.Fatalf("err = %v, want a failed rollback", err)
 	}
-	if got := state(t, cfg).Services["backend"].LastResult; got != resultRollbackFailed {
+	if got := state(t, cfg).Last.Outcome; got != OutcomeRollbackFailed {
 		t.Errorf("last result = %q", got)
 	}
 }
@@ -230,9 +232,9 @@ func TestFailedFirstDeployHasNothingToRollBackTo(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no previous release") {
 		t.Fatalf("err = %v, want no rollback target", err)
 	}
-	be := state(t, cfg).Services["backend"]
-	if be.Current != "" || be.LastResult != resultNoRollback {
-		t.Errorf("backend state = %+v", be)
+	st := state(t, cfg)
+	if st.Components["backend"] != nil || st.Last.Outcome != OutcomeFailedInPlace {
+		t.Errorf("state = %s", js(st))
 	}
 }
 
@@ -266,8 +268,8 @@ func TestFailedPullChangesNothing(t *testing.T) {
 	if up := docker.composeCalls("up"); len(up) != 0 {
 		t.Errorf("started containers after a failed pull: %q", up)
 	}
-	if be := state(t, cfg).Services["backend"]; be.Current != beV1Digest {
-		t.Errorf("current = %s, want unchanged %s", be.Current, beV1Digest)
+	if be := state(t, cfg).Components["backend"]; be.Current.Ref != beV1Digest {
+		t.Errorf("current = %s, want unchanged %s", be.Current.Ref, beV1Digest)
 	}
 }
 
@@ -331,7 +333,7 @@ func TestDeployByDigestSkipsResolution(t *testing.T) {
 			t.Errorf("resolved a digest that was given: %q", c)
 		}
 	}
-	if be := state(t, cfg).Services["backend"]; be.Current != beV1Digest || be.CurrentTag != "" {
+	if be := state(t, cfg).Components["backend"]; be.Current.Ref != beV1Digest || be.Current.Tag != "" {
 		t.Errorf("backend state = %+v", be)
 	}
 }

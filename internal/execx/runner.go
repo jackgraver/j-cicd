@@ -9,11 +9,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"time"
 )
 
 // CommandRunner executes one external command. The pipeline and the agent
 // reach the outside world only through this interface, which is what keeps step
-// ordering, stop-at-first-failure and --no-push handling testable without
+// ordering, stop-at-first-failure and push handling testable without
 // a real shell or a live docker daemon.
 type CommandRunner interface {
 	// Run executes the command with its output streamed through.
@@ -29,6 +30,33 @@ type CommandRunner interface {
 type InputRunner interface {
 	// RunInput is Run with stdin connected to r.
 	RunInput(ctx context.Context, stdin io.Reader, dir, name string, args ...string) error
+}
+
+// Cmd is one command for a StreamRunner: its own streams, and how it
+// stops when its context is cancelled.
+type Cmd struct {
+	Name string
+	Args []string
+	Dir  string
+	// Stdin feeds the command; nil means none.
+	Stdin io.Reader
+	// Stdout and Stderr receive its output. Nil means the runner's own.
+	Stdout, Stderr io.Writer
+	// Graceful runs the command in a session of its own and, when the
+	// context is cancelled, sends the session SIGTERM instead of killing
+	// it, then waits up to Grace (0: indefinitely) for it to exit. If it
+	// is still running then, Stream returns without killing it. It is for
+	// a command that must get the chance to clean up after itself: an
+	// agent rolling back a deploy.
+	Graceful bool
+	Grace    time.Duration
+}
+
+// StreamRunner runs a Cmd. It is the seam the deploy transport reaches the
+// agent through: it needs the agent's stdout and stderr apart, and a
+// cancellation that doesn't kill.
+type StreamRunner interface {
+	Stream(ctx context.Context, c Cmd) error
 }
 
 // ExecRunner runs commands as real child processes.
@@ -68,6 +96,35 @@ func (r ExecRunner) RunInput(ctx context.Context, stdin io.Reader, dir, name str
 		cmd.Stderr = os.Stderr
 	}
 	return cmd.Run()
+}
+
+// Stream implements StreamRunner.
+func (r ExecRunner) Stream(ctx context.Context, c Cmd) error {
+	var cmd *exec.Cmd
+	if c.Graceful {
+		cmd = exec.Command(c.Name, c.Args...)
+		cmd.Dir = c.Dir
+	} else {
+		cmd = command(ctx, c.Dir, c.Name, c.Args...)
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, c.Stdout, c.Stderr
+	if cmd.Stdout == nil {
+		cmd.Stdout = r.Stdout
+	}
+	if cmd.Stderr == nil {
+		cmd.Stderr = r.Stderr
+	}
+	if cmd.Stdout == nil {
+		cmd.Stdout = os.Stdout
+	}
+	if cmd.Stderr == nil {
+		cmd.Stderr = os.Stderr
+	}
+	r.addEnv(cmd)
+	if !c.Graceful {
+		return cmd.Run()
+	}
+	return runGraceful(ctx, cmd, c.Grace)
 }
 
 // Output implements CommandRunner. Stdout is captured and returned;

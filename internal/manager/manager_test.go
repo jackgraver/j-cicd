@@ -3,11 +3,14 @@ package manager
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"j-cicd/internal/execx"
+	"j-cicd/internal/protocol/protocoltest"
 	"j-cicd/internal/store"
 )
 
@@ -16,6 +19,7 @@ import (
 type fakeRunner struct {
 	failOn string
 	block  bool
+	agent  protocoltest.Agent
 }
 
 func (f *fakeRunner) Run(ctx context.Context, dir, name string, args ...string) error {
@@ -28,6 +32,19 @@ func (f *fakeRunner) Run(ctx context.Context, dir, name string, args ...string) 
 		return errors.New("exit status 1")
 	}
 	return nil
+}
+
+// Stream runs the call like Run.
+func (f *fakeRunner) Stream(ctx context.Context, c execx.Cmd) error {
+	cmd := strings.Join(append([]string{c.Name}, c.Args...), " ")
+	if protocoltest.Subcommand(c) != "" && !(f.failOn != "" && strings.Contains(cmd, f.failOn)) && !f.block {
+		_, err := f.agent.Stream(ctx, c)
+		return err
+	}
+	if c.Stdin != nil {
+		io.Copy(io.Discard, c.Stdin)
+	}
+	return f.Run(ctx, c.Dir, c.Name, c.Args...)
 }
 
 // Output records the call like Run; these tests never need command output.

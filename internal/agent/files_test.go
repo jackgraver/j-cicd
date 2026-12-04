@@ -149,17 +149,22 @@ func (fx *filesFixture) live() string {
 	return string(data)
 }
 
-func (fx *filesFixture) state() *ServiceState {
+func (fx *filesFixture) full() *State {
 	fx.t.Helper()
 	st, err := LoadState(fx.cfg.StateDir, "bot")
 	if err != nil {
 		fx.t.Fatal(err)
 	}
-	ss := st.Services["mini-bot"]
-	if ss == nil {
+	return st
+}
+
+func (fx *filesFixture) state() *Component {
+	fx.t.Helper()
+	c := fx.full().Components["mini-bot"]
+	if c == nil || c.Current == nil {
 		fx.t.Fatal("no state for mini-bot")
 	}
-	return ss
+	return c
 }
 
 func TestFilesFirstDeployKeepsExistingFileForRollback(t *testing.T) {
@@ -177,12 +182,12 @@ func TestFilesFirstDeployKeepsExistingFileForRollback(t *testing.T) {
 		t.Errorf("mode = %v, want 0755", info.Mode().Perm())
 	}
 	ss := fx.state()
-	if ss.Current != "sha256:"+hashOf("v2") || ss.CurrentTag != "c2" || ss.LastResult != resultHealthy {
-		t.Errorf("current = %s %s %s", ss.Current, ss.CurrentTag, ss.LastResult)
+	if ss.Current.Ref != "sha256:"+hashOf("v2") || ss.Current.Tag != "c2" || fx.full().Last.Outcome != OutcomeCommitted {
+		t.Errorf("current = %s", js(ss.Current))
 	}
 	// The file that was there is now the rollback target, and kept.
-	if ss.Previous != "sha256:"+hashOf("hand installed") || ss.PreviousTag != untrackedTag {
-		t.Errorf("previous = %s %s, want the hand-installed file", ss.Previous, ss.PreviousTag)
+	if ss.Previous.Ref != "sha256:"+hashOf("hand installed") || ss.Previous.Origin != OriginAdopted {
+		t.Errorf("previous = %s, want the hand-installed file", js(ss.Previous))
 	}
 	if err := fx.agent.Rollback(context.Background(), "bot"); err != nil {
 		t.Fatalf("Rollback: %v", err)
@@ -215,8 +220,8 @@ func TestFilesCrashOnStartRollsBack(t *testing.T) {
 				t.Errorf("installed %q after rollback, want v1", fx.live())
 			}
 			ss := fx.state()
-			if ss.Current != "sha256:"+hashOf("v1") || ss.LastResult != resultRolledBack {
-				t.Errorf("state current=%s result=%q", ss.Current, ss.LastResult)
+			if ss.Current.Ref != "sha256:"+hashOf("v1") || fx.full().Last.Outcome != OutcomeRolledBack {
+				t.Errorf("state = %s", js(fx.full()))
 			}
 			if fx.sd.restarts != 3 {
 				t.Errorf("restarts = %d, want deploy, failed deploy, rollback", fx.sd.restarts)
@@ -231,8 +236,8 @@ func TestFilesCrashWithNothingToRollBackTo(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "ROLLBACK FAILED") || !strings.Contains(err.Error(), "left in place") {
 		t.Fatalf("err = %v", err)
 	}
-	if fx.state().LastResult != resultNoRollback {
-		t.Errorf("result = %q", fx.state().LastResult)
+	if st := fx.full(); st.Last.Outcome != OutcomeFailedInPlace || st.Components["mini-bot"] != nil {
+		t.Errorf("state = %s", js(st))
 	}
 }
 
@@ -272,8 +277,8 @@ func TestFilesReceiveRefusesBadInput(t *testing.T) {
 			if fx.live() != "v1" || fx.sd.restarts != 0 {
 				t.Errorf("changed things: installed %q, %d restarts", fx.live(), fx.sd.restarts)
 			}
-			if fx.state().LastResult != resultReceiveFailed {
-				t.Errorf("result = %q", fx.state().LastResult)
+			if st := fx.full(); st.Last.Outcome != OutcomeAborted || st.Components["mini-bot"] != nil {
+				t.Errorf("state = %s", js(st))
 			}
 		})
 	}
@@ -340,8 +345,8 @@ func TestFilesHandEditIsKeptForRollback(t *testing.T) {
 	if err := fx.deploy("v2", "c2"); err != nil {
 		t.Fatal(err)
 	}
-	if ss := fx.state(); ss.Previous != "sha256:"+hashOf("hotfix") || ss.PreviousTag != untrackedTag {
-		t.Errorf("previous = %s %s, want the hand edit", ss.Previous, ss.PreviousTag)
+	if ss := fx.state(); ss.Previous.Ref != "sha256:"+hashOf("hotfix") || ss.Previous.Origin != OriginAdopted {
+		t.Errorf("previous = %s, want the hand edit", js(ss.Previous))
 	}
 	if err := fx.agent.Rollback(context.Background(), "bot"); err != nil {
 		t.Fatal(err)
@@ -385,7 +390,7 @@ func TestFilesCorruptStoreIsCaughtBeforeInstall(t *testing.T) {
 	}
 	os.WriteFile(blobPath(fx.cfg.StateDir, "bot", hashOf("v1"), "mini-bot"), []byte("bitrot"), 0o600)
 	err := fx.agent.Rollback(context.Background(), "bot")
-	if err == nil || !strings.Contains(err.Error(), "corrupt") || !strings.Contains(err.Error(), "nothing was restarted") {
+	if err == nil || !strings.Contains(err.Error(), "corrupt") || !strings.Contains(err.Error(), "nothing was changed") {
 		t.Fatalf("err = %v", err)
 	}
 	if fx.live() != "v2" {
@@ -460,5 +465,21 @@ func TestFilesConfigValidation(t *testing.T) {
 	cfg := &Config{Projects: []Project{p}}
 	if err := cfg.validate(); err != nil || cfg.Projects[0].Files[0].mode != 0o750 {
 		t.Errorf("mode 0750: err %v, mode %v", err, cfg.Projects[0].Files[0].mode)
+	}
+}
+
+func TestFilesPruneRemovesStaleIncomingFiles(t *testing.T) {
+	// F1: a receive killed mid-way leaves a temp file in the store.
+	fx := newFilesFixture(t)
+	if err := fx.deploy("v1", "c1"); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(blobDir(fx.cfg.StateDir, "bot"), ".incoming-123")
+	os.WriteFile(stale, []byte("half"), 0o600)
+	if err := fx.deploy("v2", "c2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stale temp file kept: %v", err)
 	}
 }

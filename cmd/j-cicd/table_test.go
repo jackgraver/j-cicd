@@ -71,8 +71,8 @@ func TestHelpGoesToStdoutAndExitsZero(t *testing.T) {
 
 func TestUsageErrorsExitTwoWithNothingOnStdout(t *testing.T) {
 	for _, args := range [][]string{
-		{"run", "--nope"}, {"run", "a", "b"}, {"logs"}, {"remove"}, {"list", "extra"},
-		{"list", "--json", "--nope"}, {"history", "--last", "-n", "2"}, {"version", "x"},
+		{"build", "--nope"}, {"build", "a", "b"}, {"run"}, {"logs"}, {"remove"}, {"list", "extra"},
+		{"list", "-o", "json", "--nope"}, {"history", "--last"}, {"version", "x"},
 		{"rnu"}, {},
 	} {
 		out, _, err := dispatch(t, args...)
@@ -90,7 +90,7 @@ func TestUsageErrorsExitTwoWithNothingOnStdout(t *testing.T) {
 }
 
 func TestUnknownCommandSuggests(t *testing.T) {
-	for typed, want := range map[string]string{"rnu": "run", "hist": "history", "lgos": "logs", "rmeove": "remove"} {
+	for typed, want := range map[string]string{"biuld": "build", "delpoy": "deploy", "hist": "history", "lgos": "logs", "rmeove": "remove"} {
 		_, _, err := dispatch(t, typed)
 		if err == nil || !strings.Contains(err.Error(), `did you mean "`+want+`"?`) {
 			t.Errorf("%s: err = %v, want a suggestion of %s", typed, err, want)
@@ -104,14 +104,15 @@ func TestUnknownCommandSuggests(t *testing.T) {
 // didn't validate.
 func TestUsageErrorsAreJSONWithJSON(t *testing.T) {
 	for _, args := range [][]string{
-		{"run", "--nope", "--json"},
-		{"run", "--brief", "--nope"},
-		{"check", "a", "b", "--json"},
-		{"deploy", "--plan", "--json"},
-		{"deploy", "--no-push", "--brief"},
-		{"merge", "app", "twelve", "--json"},
-		{"merge", "--json"},
-		{"rollback", "--json", "--config"},
+		{"build", "--nope", "-o", "json"},
+		{"build", "-o", "brief", "--nope"},
+		{"check", "a", "b", "-o", "json"},
+		{"deploy", "--no-push", "-o", "json"},
+		{"deploy", "--push", "-o=brief"},
+		{"merge", "app", "twelve", "-o", "json"},
+		{"merge", "-o", "json"},
+		{"deploy", "-o", "json", "-v", "-q"},
+		{"rollback", "-o", "json", "--config"},
 	} {
 		out, _, err := dispatch(t, args...)
 		var obj map[string]any
@@ -123,9 +124,9 @@ func TestUsageErrorsAreJSONWithJSON(t *testing.T) {
 			t.Errorf("%q: err %v, object %v", args, err, obj)
 		}
 	}
-	// list's own --json is its data format, not the shared output flags:
+	// list's own -o is its data format, not the shared output flags:
 	// a usage mistake there stays prose, as it always has.
-	if out, _, _ := dispatch(t, "list", "--json", "--nope"); out != "" {
+	if out, _, _ := dispatch(t, "list", "-o", "json", "--nope"); out != "" {
 		t.Errorf("list: stdout %q", out)
 	}
 }

@@ -75,3 +75,24 @@ func TestCheckFailureIsStructured(t *testing.T) {
 		t.Errorf("failure = %+v", run.Failure)
 	}
 }
+
+func TestPlanCheckListsTheStepsAndRunsNothing(t *testing.T) {
+	st, target := setup(t, twoSteps)
+	plan, err := PlanCheck(context.Background(), st, target, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Steps) != 2 || plan.Steps[1].Run != "make test" || len(plan.Images) != 0 {
+		t.Errorf("plan = %+v", plan)
+	}
+	if d := plan.Describe(); strings.Contains(d, "sync:") || strings.Contains(d, "pin:") {
+		t.Errorf("a check's plan talks about releasing:\n%s", d)
+	}
+	if runs, _ := st.Runs("app", 0); len(runs) != 0 {
+		t.Errorf("planning recorded %d run(s)", len(runs))
+	}
+	// Not a git repository, so there is no commit to check.
+	if plan, err := PlanCheck(context.Background(), st, target, "main"); err != nil || len(plan.Problems) != 1 {
+		t.Errorf("--ref outside git: plan %+v, err %v", plan, err)
+	}
+}
