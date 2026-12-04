@@ -82,6 +82,11 @@ type Image struct {
 	Dockerfile string   `yaml:"dockerfile,omitempty"`
 	Context    string   `yaml:"context,omitempty"`
 	Tags       []string `yaml:"tags,omitempty"`
+	// After, if set, names the step after which this image is built: its
+	// build starts as soon as that step has passed and runs alongside the
+	// steps that follow. Unset, the build waits for every step. Either
+	// way the image is pushed only once every step has passed.
+	After string `yaml:"after,omitempty"`
 }
 
 // Label returns a human-readable name for logging: the configured name,
@@ -226,6 +231,9 @@ func (c *Config) applyDefaults(revision string) error {
 		}
 	}
 
+	if err := c.validateAfter(); err != nil {
+		return err
+	}
 	if err := c.validateArtifacts(); err != nil {
 		return err
 	}
@@ -269,6 +277,32 @@ func (c *Config) validateGroups() error {
 			return fmt.Errorf("steps[%d]: group %q has two steps named %q; steps that run together need distinct names", i, step.Group, step.Name)
 		}
 		names[step.Name] = true
+	}
+	return nil
+}
+
+// validateAfter checks that each image's after: names exactly one step, so
+// the build it starts early can't silently wait for every step instead,
+// or start after a step other than the one meant.
+func (c *Config) validateAfter() error {
+	for i := range c.Images {
+		img := &c.Images[i]
+		if img.After == "" {
+			continue
+		}
+		n := 0
+		for _, s := range c.Steps {
+			if s.Name == img.After {
+				n++
+			}
+		}
+		switch n {
+		case 0:
+			return fmt.Errorf("images[%d] (%s): after: %q is not the name of a step", i, img.Label(), img.After)
+		case 1:
+		default:
+			return fmt.Errorf("images[%d] (%s): after: %q names %d steps; give the step a name of its own", i, img.Label(), img.After, n)
+		}
 	}
 	return nil
 }
