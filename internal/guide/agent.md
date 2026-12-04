@@ -118,6 +118,21 @@ Checks are recorded as runs of kind `check`, but left out of `list`, the
 dashboard, `logs <name>` and `history` (unless `--checks`), so a project's
 latest run is always its latest release; `logs <run-id>` reads one.
 
+### Steps that run at the same time
+
+Consecutive steps with the same `group:` in the config run concurrently
+(steps without one still run one at a time, in order), so a group takes as
+long as its slowest step. The plan marks them (`[parallel group <name>]`
+in text, `group` on each step in JSON). The first step of a group to fail
+stops its siblings and is the run's `failure`, with its own `tail`; the
+stopped siblings show as `failed` in `stages` but are never the failure.
+Each grouped step's output reaches the log as one block when it ends, so
+`logs --stage` and `--grep` read it like any other step's, but `logs -f`
+(and a terminal) show nothing from a grouped step until it finishes. A
+group's steps must be listed one after another and have distinct names.
+Only group steps that don't depend on each other and can't collide (ports,
+container names, shared files).
+
 ## Merging a pull request
 
 Merge PRs with `j-cicd merge <name> <pr-number>`, never `gh pr merge`, the

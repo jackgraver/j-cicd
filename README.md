@@ -4,7 +4,7 @@ A self-hosted CI/CD pipeline tool written in Go. One binary on the build host, o
 
 **Features:**
 - Portable: runs on any machine (VPS, homelab, laptop, etc.)
-- Pipeline: clone/build/test/package/push workflow
+- Pipeline: clone/build/test/package/push workflow, with independent steps run in parallel (`group:`)
 - Project-agnostic: driven by `.cicd.yaml` config in your project
 - Docker integration: builds and pushes container images
 - Central manager: register projects once, run them by name from anywhere,

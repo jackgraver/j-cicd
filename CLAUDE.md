@@ -61,6 +61,12 @@ steps:                 # optional list of shell commands, run in order
     run: go test ./...
     dir: subdir         # optional, relative to the project dir
     timeout: 10m        # optional, overrides the top-level timeout
+  - name: vet
+    group: checks       # optional: consecutive steps with the same group run at once
+    run: go vet ./...
+  - name: e2e
+    group: checks
+    run: ./e2e.sh
 images:                 # optional list, one entry per Dockerfile/service
   - name: backend        # optional, just a label for logs
     repository: ghcr.io/owner/my-project-backend
@@ -110,6 +116,21 @@ Design decisions behind it:
   `.env` or build output), so steps install what they need. A deploy
   requires `branch:` (`manager.ErrNoBranch`) and is pinned to the planned
   commit, so what ships never depends on a checkout's state.
+- **Step groups.** Consecutive steps with the same `group:` run
+  concurrently; groups (and ungrouped steps, each a group of one) run in
+  config order, so a config without `group:` runs as it always did. A
+  group's steps must be contiguous and uniquely named (`logs --stage`
+  selects by name); a `needs:` DAG was rejected as more config for little
+  gain. The first step to fail cancels its siblings (a shared context; the
+  process-group kill takes their children) and is the run's failure;
+  nothing after the group runs. Each grouped step is a concurrent stage
+  (`StageTracker.Start`) whose commands write to its own buffer
+  (`execx.WithOutput`); when it ends, the manager's `OnEnd` hook writes its
+  marker and output to the log as one block, in the order the steps
+  finish, so `logs --stage`/`--grep` work unchanged, and the first failed
+  block alone becomes the failure tail. The cost: a grouped step's output
+  shows (in `logs -f` and at a terminal) only once it ends. A group of one
+  step runs like an ungrouped step.
 - **Docker check.** A run with `images:` runs `docker version` before any
   step and diagnoses a failure by probing the socket (not installed, daemon
   stopped, not in the group, session predates the group); a stopped daemon
@@ -218,7 +239,9 @@ leaves builds running, and CLI-started runs show up in it too.
   exit codes with `ExitError`/`UsageError`/`ExitCode` (`exit.go`). It
   writes only to the writers it's given.
 - `internal/execx/` — running external commands: the `CommandRunner` /
-  `InputRunner` seam plus the real `exec`-based `ExecRunner`;
+  `InputRunner` seam plus the real `exec`-based `ExecRunner`, and
+  `WithOutput` (`OutputRunner`), which gives one stage's commands an
+  output of their own;
   `runner_unix.go` adds process-group cancellation. Both the pipeline and
   the agent use it, so the agent doesn't depend on `internal/pipeline`.
 - `internal/runlog/` — the run log's format: stage markers
@@ -231,15 +254,18 @@ leaves builds running, and CLI-started runs show up in it too.
   here.
 - `internal/config/` — `.cicd.yaml` schema, loading, defaulting, validation
   (`config.go`), and the `deploy:` section (`deploy.go`).
-- `internal/pipeline/` — runs a project's steps in order, stops on first
-  failure, then builds/pushes each image.
+- `internal/pipeline/` — runs a project's steps in order (a step group's
+  at once), stops on first failure, then builds/pushes each image.
   - `pipeline.go` — the orchestration state machine. `New` keeps the
     `Options` it's given; `Run` returns a `Result` (images, artifacts,
     deployed, verified, stages).
   - `stage.go` — stage kinds, `StageError`, and `StageTracker`, the one
-    record of a run's stages: the pipeline begins and ends stages on it,
-    and the manager passes in the run's tracker (shared with a merge's own
-    stages) and saves `run.json` as each stage begins.
+    record of a run's stages: the pipeline begins and ends stages on it
+    (`Begin` for sequential stages, `Start` for concurrent ones, which
+    buffer their own output), and the manager passes in the run's tracker
+    (shared with a merge's own stages), writes markers and blocks from its
+    `OnBegin`/`OnEnd` hooks and saves `run.json` as stages begin and end.
+  - `group.go` — running a step group's steps concurrently.
   - `docker.go` — assembles `docker build`/`docker push` invocations.
   - `dockercheck.go` — the pre-run Docker check, diagnosis, and
     auto-start; `dockercheck_unix.go` probes the socket and groups.
