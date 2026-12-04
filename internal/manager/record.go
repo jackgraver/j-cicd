@@ -90,11 +90,12 @@ func record(ctx context.Context, st *store.Store, r store.Run, opts Options, wha
 	// stage that prints no progress line still gets one and still starts a
 	// fresh tail, so the tail never shows an earlier stage's output.
 	//
-	// A stage that runs alongside others (a step group) writes its output
-	// to a buffer of its own instead, and it reaches the log, the echo and
-	// the tail only when the stage ends: marker and output as one block,
-	// so the log still reads one stage at a time. The tracker calls these
-	// hooks one at a time.
+	// A stage that runs alongside others (a step group, an image build or
+	// push) writes its output to a buffer of its own instead, and it
+	// reaches the log, the echo and the tail only when the stage ends (or,
+	// if a sequential stage is streaming then, when that one ends): marker
+	// and output as one block, so the log still reads one stage at a time.
+	// The tracker calls these hooks one at a time.
 	tracker := &pipeline.StageTracker{}
 	// Saved as stages begin and end, not only when the run ends, so history
 	// and the dashboard show a running run's progress (and a killed run
@@ -103,14 +104,9 @@ func record(ctx context.Context, st *store.Store, r store.Run, opts Options, wha
 		h.Run.Stages = runStages(tracker.Stages())
 		_ = h.Save() // progress only: the final record is written by Finish
 	}
-	// failedBlock is whether a concurrent stage's failure has taken the
-	// tail: only the first failed stage's output may be the tail, not a
-	// sibling that was cancelled because of it.
-	failedBlock := false
 	tracker.OnBegin = func(kind, name string, concurrent bool) {
 		if !concurrent {
 			tail.reset()
-			failedBlock = false
 			runlog.WriteStageMarker(h.Log, kind, name)
 		}
 		saveStages()
@@ -123,10 +119,11 @@ func record(ctx context.Context, st *store.Store, r store.Run, opts Options, wha
 			block = append(block, '\n')
 		}
 		_, _ = logOut.Write(block)
-		if e.Err != nil && !failedBlock {
-			failedBlock = true
-			tail.reset()
-			_, _ = tail.Write(e.Output)
+		if e.Err != nil && e.First {
+			// The run's failure is this stage: its output is the tail, and
+			// what other stages print as they are stopped (a step still
+			// streaming, a stage that begins before it notices) isn't.
+			tail.keep(e.Output)
 		}
 		saveStages()
 	}

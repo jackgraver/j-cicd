@@ -75,6 +75,26 @@ type PlanImage struct {
 	Tags       []string `json:"tags"`
 	Dockerfile string   `json:"dockerfile"`
 	Push       bool     `json:"push"`
+	// After is the step after which the image is built, alongside the
+	// steps that follow; omitted, it is built once every step has passed.
+	// Either way it is pushed only once every step has passed.
+	After string `json:"after,omitempty"`
+}
+
+// DescribeImage is the plan's text for when img is built and pushed:
+// "build after step stamp, push after all steps".
+func DescribeImage(img PlanImage) string {
+	when := "build after all steps"
+	if img.After != "" {
+		when = "build after step " + img.After
+	}
+	switch {
+	case !img.Push:
+		return when
+	case img.After != "":
+		return when + ", push after all steps"
+	}
+	return when + ", then push"
 }
 
 // PlanArtifact is one file the steps must leave behind.
@@ -106,7 +126,7 @@ func (p *Pipeline) Plan(cfg *config.Config) Plan {
 	for _, img := range cfg.Images {
 		plan.Images = append(plan.Images, PlanImage{
 			Name: img.Label(), Repository: img.Repository, Tags: img.Tags,
-			Dockerfile: filepath.ToSlash(img.Dockerfile), Push: p.opts.Push,
+			Dockerfile: filepath.ToSlash(img.Dockerfile), Push: p.opts.Push, After: img.After,
 		})
 	}
 	for _, a := range cfg.Artifacts {

@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -11,26 +12,68 @@ import (
 	"j-cicd/internal/execx"
 )
 
+// stepsAndImages runs cfg's steps and builds and pushes its images.
+//
+// Every image is built alongside the others. An image with after: is built
+// as soon as that step has passed, alongside the steps that follow; the
+// rest are built once every step has passed. A push waits for its own
+// build and for every step: an image the tests then reject must never
+// reach the registry. Whichever fails first, a step or an image stage, is
+// the run's failure and stops the rest: a failed step cancels the builds
+// in flight (and nothing is pushed), a failed build cancels the running
+// steps.
+func (p *Pipeline) stepsAndImages(ctx context.Context, cfg *config.Config) error {
+	images := p.startImages(ctx, cfg)
+	stepCtx, stopSteps := context.WithCancel(ctx)
+	defer stopSteps()
+	images.onFail = stopSteps
+
+	if err := p.runSteps(stepCtx, cfg, images.after); err != nil {
+		images.stop(err)
+		imgErr := images.wait()
+		p.res.Images = images.pushed()
+		if images.failedFirst() {
+			// A build failed, and the steps were stopped because of it.
+			return imgErr
+		}
+		return err
+	}
+	// Every step passed. Waiting for the images isn't part of the last one.
+	p.closeStage(nil)
+	images.stepsPassed()
+	var rest []int
+	for i := range cfg.Images {
+		if cfg.Images[i].After == "" {
+			rest = append(rest, i)
+		}
+	}
+	images.start(rest...)
+	err := images.wait()
+	p.res.Images = images.pushed()
+	return err
+}
+
 // imageRun builds and pushes a run's images, each in a goroutine of its
 // own and each build and push as a stage of its own (StageTracker.Start),
 // so their output reaches the run log as one block per stage rather than
-// interleaved.
+// interleaved with each other's or the steps'.
 //
-// Every image is built as soon as it is started (see start), alongside the
-// others; its push waits until its own build has finished and every step
-// has passed (stepsPassed), so nothing reaches a registry that the tests
-// then reject. The first image stage to fail cancels the rest and is the
-// error wait returns.
+// An image is built as soon as it is started (start, after); its push
+// waits until its own build has finished and every step has passed
+// (stepsPassed). The first image stage to fail cancels the rest, calls
+// onFail and is the error wait returns.
 type imageRun struct {
 	p       *Pipeline
 	cfg     *config.Config
 	timeout time.Duration
-	// ctx is cancelled when an image stage fails or when cancel is called
+	// ctx is cancelled when an image stage fails or when stop is called
 	// (a step failed): in-flight builds and pushes stop and none starts.
 	ctx    context.Context
 	cancel context.CancelFunc
 	// parent is the run's own context.
 	parent context.Context
+	// onFail, if set, is called when an image stage fails first.
+	onFail func()
 	// steps is closed once every step has passed: what pushes wait for.
 	steps     chan struct{}
 	stepsOnce sync.Once
@@ -39,12 +82,16 @@ type imageRun struct {
 	// mu orders starting a stage against the first failure cancelling the
 	// rest, and guards what follows.
 	mu sync.Mutex
-	// first is the first image stage's failure, and firstName that stage's
-	// text ("build backend").
-	first     error
-	firstName string
-	started   []bool
-	results   []*ImageResult // by index in cfg.Images
+	// first is the first image stage's failure; isFirst is whether it was
+	// the first of the run's stages to fail (not a build stopped because
+	// a step failed).
+	first   error
+	isFirst bool
+	// why is what stopped the images: the stage that failed first ("build
+	// backend", "step test").
+	why     string
+	started []bool
+	results []*ImageResult // by index in cfg.Images
 }
 
 // startImages returns an imageRun for cfg's images. None is built until
@@ -82,6 +129,36 @@ func (r *imageRun) start(indexes ...int) {
 			r.image(i, img, st)
 		}()
 	}
+}
+
+// after starts the images built after: the named step, which has passed.
+func (r *imageRun) after(step string) {
+	for i := range r.cfg.Images {
+		if r.cfg.Images[i].After == step {
+			r.start(i)
+		}
+	}
+}
+
+// stop cancels the images because the steps failed with err.
+func (r *imageRun) stop(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.why == "" {
+		r.why = "a step"
+		var se *StageError
+		if errors.As(err, &se) {
+			r.why = "step " + se.Stage
+		}
+	}
+	r.cancel()
+}
+
+// failedFirst is whether an image stage was the run's first failure.
+func (r *imageRun) failedFirst() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.isFirst
 }
 
 // stepsPassed lets the pushes go ahead: every step has passed.
@@ -159,21 +236,26 @@ func (r *imageRun) stageIO(st *Stage) (execx.CommandRunner, *log.Logger) {
 }
 
 // fail ends st as failed with err. The first image stage to fail cancels
-// the rest and is the error wait returns; one stopped because of it says
-// so in its own log.
+// the rest, calls onFail and is the error wait returns; one stopped because
+// of it, or because a step failed, says so in its own log.
 func (r *imageRun) fail(st *Stage, kind, name string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.first == nil {
-		r.first, r.firstName = err, kind+" "+name
-		st.End(err)
-		r.cancel()
+	if r.ctx.Err() != nil && r.parent.Err() == nil && r.why != "" {
+		fmt.Fprintf(st.Log(), "[%s] stopped: %s failed first\n", name, r.why)
+	}
+	first := st.End(err)
+	if r.first != nil {
 		return
 	}
-	if r.parent.Err() == nil {
-		fmt.Fprintf(st.Log(), "[%s] stopped: %s failed first\n", name, r.firstName)
+	r.first, r.isFirst = err, first
+	if r.why == "" {
+		r.why = kind + " " + name
 	}
-	st.End(err)
+	r.cancel()
+	if r.onFail != nil {
+		r.onFail()
+	}
 }
 
 // allImages is the index of every image in cfg.Images.

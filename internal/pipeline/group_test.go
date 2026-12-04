@@ -81,13 +81,14 @@ func groupCfg(t *testing.T) *config.Config {
 type blockEnd struct {
 	name, log, out string
 	err            error
+	first          bool
 }
 
 // trackedPipeline is a pipeline whose tracker records the blocks OnEnd gets.
 func trackedPipeline(runner execx.CommandRunner, progress io.Writer) (*Pipeline, *[]blockEnd) {
 	var ends []blockEnd
 	tr := &StageTracker{OnEnd: func(e StageEnd) {
-		ends = append(ends, blockEnd{e.Name, string(e.Log), string(e.Output), e.Err})
+		ends = append(ends, blockEnd{e.Name, string(e.Log), string(e.Output), e.Err, e.First})
 	}}
 	p := New("/proj", Options{Runner: runner, Logger: log.New(io.Discard, "", 0), Stages: tr, Progress: progress, StepsOnly: true})
 	return p, &ends

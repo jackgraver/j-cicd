@@ -175,37 +175,17 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 		}
 	}
 
-	for _, group := range cfg.StepGroups() {
-		if len(group) > 1 {
-			if err := p.runGroup(ctx, cfg, group); err != nil {
-				return err
-			}
-			continue
-		}
-		step := &group[0]
-		p.stage(KindStep, step.Name)
-		p.say("step %s", step.Name)
-		if err := p.runStep(ctx, cfg, step, p.opts.Runner, p.opts.Logger); err != nil {
+	if p.opts.StepsOnly || len(cfg.Images) == 0 {
+		if err := p.runSteps(ctx, cfg, nil); err != nil {
 			return err
 		}
+	} else if err := p.stepsAndImages(ctx, cfg); err != nil {
+		return err
 	}
 
 	if p.opts.StepsOnly {
 		p.opts.Logger.Printf("steps of %q completed successfully (check only: no images, artifacts or deploy)", cfg.Name)
 		return nil
-	}
-
-	if len(cfg.Images) > 0 {
-		// The last step passed; waiting for the images isn't part of it.
-		p.closeStage(nil)
-		images := p.startImages(ctx, cfg)
-		images.start(allImages(cfg)...)
-		images.stepsPassed()
-		err := images.wait()
-		p.res.Images = images.pushed()
-		if err != nil {
-			return err
-		}
 	}
 
 	if len(cfg.Artifacts) > 0 {
@@ -261,6 +241,40 @@ type ImageResult struct {
 	// Digest is the registry's content hash (sha256:...), "" if it
 	// couldn't be read back.
 	Digest string
+}
+
+// runSteps runs cfg's steps in order, a group's steps at the same time,
+// and stops at the first failure. If passed is set, it is called with the
+// name of each step that passes, as it passes (an image built after: it
+// starts then), and the step's stage is closed first. A failed step's
+// stage is ended as it fails, so it is the run's first failed stage even
+// when an image build it stops ends before runSteps returns.
+func (p *Pipeline) runSteps(ctx context.Context, cfg *config.Config, passed func(name string)) error {
+	for _, group := range cfg.StepGroups() {
+		// Stopped (an image build failed, or the run was cancelled): begin
+		// no step that would only be killed.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(group) > 1 {
+			if err := p.runGroup(ctx, cfg, group, passed); err != nil {
+				return err
+			}
+			continue
+		}
+		step := &group[0]
+		p.stage(KindStep, step.Name)
+		p.say("step %s", step.Name)
+		if err := p.runStep(ctx, cfg, step, p.opts.Runner, p.opts.Logger); err != nil {
+			p.closeStage(err)
+			return err
+		}
+		if passed != nil {
+			p.closeStage(nil)
+			passed(step.Name)
+		}
+	}
+	return nil
 }
 
 // runStep runs one step's command through runner, logging it to logger.
