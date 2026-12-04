@@ -165,3 +165,53 @@ steps:
 		}
 	}
 }
+
+// An image build runs alongside a sequential step that streams its output
+// to the log. The build's block waits until the step has ended, so it
+// never lands in the middle of the step's lines, and the failure tail is
+// whichever stage failed first: here the build, though the step it
+// stopped went on printing, and began, after it.
+func TestRecordBuildDuringAStep(t *testing.T) {
+	for _, buildFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("build fails first=%v", buildFirst), func(t *testing.T) {
+			st, target := setup(t, twoSteps)
+			run, _ := record(context.Background(), st, store.Run{Project: target.Name, Dir: target.Dir},
+				Options{}, "test", func(env *runEnv) error {
+					env.tracker.Begin(pipeline.KindStep, "stamp")
+					env.tracker.End(nil)
+					build := env.tracker.Start(pipeline.KindBuild, "be")
+					env.tracker.Begin(pipeline.KindStep, "test")
+					fmt.Fprintln(env.out, "test line 1")
+					fmt.Fprintln(build, "build output")
+					buildErr, stepErr := errors.New("docker build failed"), errors.New("step test failed")
+					if buildFirst {
+						build.End(buildErr)
+						fmt.Fprintln(env.out, "test line 2 (being killed)")
+						env.tracker.End(stepErr)
+						return buildErr
+					}
+					fmt.Fprintln(env.out, "test line 2 (failing)")
+					env.tracker.End(stepErr)
+					build.End(errors.New("cancelled"))
+					return stepErr
+				})
+			got, _ := st.GetRun(run.ID)
+			wantTail := "test line 1|test line 2 (failing)"
+			if buildFirst {
+				wantTail = "build output"
+			}
+			if tail := strings.Join(got.Failure.Tail, "|"); tail != wantTail {
+				t.Errorf("tail = %q, want %q", tail, wantTail)
+			}
+			data, _ := os.ReadFile(st.LogPath(run.ID))
+			out, err := runlog.Filter{Stage: "step test"}.Apply(data)
+			if err != nil || strings.Count(string(out), "test line") != 2 || strings.Contains(string(out), "build output") {
+				t.Errorf("--stage 'step test' = %q (%v), want both of its lines and nothing else", out, err)
+			}
+			out, _ = runlog.Filter{Stage: "build be"}.Apply(data)
+			if strings.Contains(string(out), "test line") || !strings.Contains(string(out), "build output") {
+				t.Errorf("--stage 'build be' = %q, want its own block only", out)
+			}
+		})
+	}
+}

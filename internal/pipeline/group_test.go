@@ -52,6 +52,11 @@ func (g *groupRunner) Run(ctx context.Context, dir, name string, args ...string)
 }
 
 func (g *groupRunner) Output(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	if name == "docker" && len(args) > 1 && args[0] == "image" && args[1] == "inspect" {
+		// Reading back a pushed digest: answered, and not a command of its own.
+		repo, _, _ := strings.Cut(args[len(args)-1], ":")
+		return []byte(repo + "@sha256:" + strings.Repeat("cd", 32) + "\n"), nil
+	}
 	return nil, g.Run(ctx, dir, name, args...)
 }
 
@@ -76,13 +81,14 @@ func groupCfg(t *testing.T) *config.Config {
 type blockEnd struct {
 	name, log, out string
 	err            error
+	first          bool
 }
 
 // trackedPipeline is a pipeline whose tracker records the blocks OnEnd gets.
 func trackedPipeline(runner execx.CommandRunner, progress io.Writer) (*Pipeline, *[]blockEnd) {
 	var ends []blockEnd
 	tr := &StageTracker{OnEnd: func(e StageEnd) {
-		ends = append(ends, blockEnd{e.Name, string(e.Log), string(e.Output), e.Err})
+		ends = append(ends, blockEnd{e.Name, string(e.Log), string(e.Output), e.Err, e.First})
 	}}
 	p := New("/proj", Options{Runner: runner, Logger: log.New(io.Discard, "", 0), Stages: tr, Progress: progress, StepsOnly: true})
 	return p, &ends

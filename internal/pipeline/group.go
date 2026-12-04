@@ -19,8 +19,9 @@ import (
 // pipeline stops there, as it does after any failed step. It is ended
 // before any sibling it cancelled, so it is also the first failed stage
 // the tracker's OnEnd sees. A sibling cancelled before it began is not
-// started at all, so it isn't recorded as a stage.
-func (p *Pipeline) runGroup(ctx context.Context, cfg *config.Config, group []config.Step) error {
+// started at all, so it isn't recorded as a stage. Each step that passes is
+// handed to passed, if set, as it passes (see runSteps).
+func (p *Pipeline) runGroup(ctx context.Context, cfg *config.Config, group []config.Step, passed func(name string)) error {
 	// The stage before the group passed; nothing in the group belongs to it.
 	p.closeStage(nil)
 
@@ -56,6 +57,9 @@ func (p *Pipeline) runGroup(ctx context.Context, cfg *config.Config, group []con
 			switch {
 			case err == nil:
 				st.End(nil)
+				if passed != nil {
+					passed(step.Name)
+				}
 			case first == nil:
 				first, firstName = err, step.Name
 				st.End(err)

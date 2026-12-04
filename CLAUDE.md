@@ -73,6 +73,7 @@ images:                 # optional list, one entry per Dockerfile/service
     dockerfile: backend/Dockerfile   # default: Dockerfile
     context: backend                 # default: .
     tags: [latest]                   # default: [latest, <git revision>]
+    after: build                     # optional: build once this step passes, alongside later steps (default: after all steps)
 artifacts:              # optional: files the steps leave behind, for a files project
   - name: mini-bot          # what the agent's config calls it (files: name)
     path: dist/mini-bot     # relative to the project dir
@@ -131,6 +132,23 @@ Design decisions behind it:
   block alone becomes the failure tail. The cost: a grouped step's output
   shows (in `logs -f` and at a terminal) only once it ends. A group of one
   step runs like an ungrouped step.
+- **Images: concurrent, pushed only after every step.** Every image is
+  built alongside the others and its push starts once its own build is done
+  **and every step has passed**: a push before the tests have passed would
+  leave an image the tests reject in the registry. Without `after:` the
+  builds start once all steps have passed; with `after: <step>` (which must
+  name exactly one step) as soon as that step passes, alongside the later
+  steps. It's opt-in because `docker build` competes with heavy steps (e2e)
+  for CPU and disk. The orchestration is `imageRun` (`images.go`): builds
+  and pushes are concurrent stages with their own blocks; the first to fail
+  of a step or an image stage is the failure and cancels the other side (a
+  shared derived context); `Result.Images` is filled by index, so it keeps
+  `images:` order however the pushes finish. Artifacts, deploy and verify
+  run after every push, sequentially. Because a build can end while a
+  sequential step is streaming to the log, the tracker holds a concurrent
+  stage's `OnEnd` until the running sequential stage ends, and marks the
+  run's first failed stage (`StageEnd.First`), whose output the manager
+  keeps as the tail.
 - **Docker check.** A run with `images:` runs `docker version` before any
   step and diagnoses a failure by probing the socket (not installed, daemon
   stopped, not in the group, session predates the group); a stopped daemon
@@ -255,7 +273,8 @@ leaves builds running, and CLI-started runs show up in it too.
 - `internal/config/` — `.cicd.yaml` schema, loading, defaulting, validation
   (`config.go`), and the `deploy:` section (`deploy.go`).
 - `internal/pipeline/` — runs a project's steps in order (a step group's
-  at once), stops on first failure, then builds/pushes each image.
+  at once), stops on first failure, and builds/pushes the images
+  concurrently (during the steps for `after:` images).
   - `pipeline.go` — the orchestration state machine. `New` keeps the
     `Options` it's given; `Run` returns a `Result` (images, artifacts,
     deployed, verified, stages).
@@ -266,6 +285,9 @@ leaves builds running, and CLI-started runs show up in it too.
     (shared with a merge's own stages), writes markers and blocks from its
     `OnBegin`/`OnEnd` hooks and saves `run.json` as stages begin and end.
   - `group.go` — running a step group's steps concurrently.
+  - `images.go` — the steps and the image builds and pushes together:
+    when each build starts, the push gate, cross-cancellation, result
+    order.
   - `docker.go` — assembles `docker build`/`docker push` invocations.
   - `dockercheck.go` — the pre-run Docker check, diagnosis, and
     auto-start; `dockercheck_unix.go` probes the socket and groups.

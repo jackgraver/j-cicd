@@ -10,7 +10,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
-	"strings"
+	"sync"
 	"time"
 
 	"j-cicd/internal/config"
@@ -88,12 +88,15 @@ type Pipeline struct {
 	// inspectDocker diagnoses an unreachable Docker daemon. Tests replace
 	// it; the real one probes the local socket.
 	inspectDocker func() dockerDiagnosis
+	// sayMu serialises progress lines.
+	sayMu sync.Mutex
 }
 
 // Result is what a Run produced, as far as it got: a failed run still
 // reports the images it pushed and the stages it began.
 type Result struct {
-	// Images are the images pushed, in images: order.
+	// Images are the images pushed, in images: order (whatever order their
+	// pushes finished in).
 	Images []ImageResult
 	// Artifacts are the artifacts: files the steps built, in config order.
 	Artifacts []ArtifactResult
@@ -172,49 +175,17 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 		}
 	}
 
-	for _, group := range cfg.StepGroups() {
-		if len(group) > 1 {
-			if err := p.runGroup(ctx, cfg, group); err != nil {
-				return err
-			}
-			continue
-		}
-		step := &group[0]
-		p.stage(KindStep, step.Name)
-		p.say("step %s", step.Name)
-		if err := p.runStep(ctx, cfg, step, p.opts.Runner, p.opts.Logger); err != nil {
+	if p.opts.StepsOnly || len(cfg.Images) == 0 {
+		if err := p.runSteps(ctx, cfg, nil); err != nil {
 			return err
 		}
+	} else if err := p.stepsAndImages(ctx, cfg); err != nil {
+		return err
 	}
 
 	if p.opts.StepsOnly {
 		p.opts.Logger.Printf("steps of %q completed successfully (check only: no images, artifacts or deploy)", cfg.Name)
 		return nil
-	}
-
-	timeout := cfg.ImageTimeout(DefaultTimeout)
-	for i := range cfg.Images {
-		img := &cfg.Images[i]
-		p.stage(KindBuild, img.Label())
-		p.say("building image %s", img.Label())
-		if err := p.buildImage(ctx, timeout, img); err != nil {
-			return stageErr(KindBuild, img.Label(), err, "docker build (%s) failed: %v", img.Label(), err)
-		}
-		if !p.opts.Push {
-			p.opts.Logger.Printf("skipping push for %s (build without --push)", img.Label())
-			continue
-		}
-		p.stage(KindPush, img.Label())
-		p.say("pushing image %s", img.Label())
-		if err := p.pushImage(ctx, timeout, img); err != nil {
-			return stageErr(KindPush, img.Label(), err, "docker push (%s) failed: %v", img.Label(), err)
-		}
-		p.res.Images = append(p.res.Images, ImageResult{
-			Name:       img.Label(),
-			Repository: img.Repository,
-			Tags:       img.Tags,
-			Digest:     p.pushedDigest(ctx, img),
-		})
 	}
 
 	if len(cfg.Artifacts) > 0 {
@@ -253,8 +224,11 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 	return nil
 }
 
-// say writes one progress line, if anyone is listening.
+// say writes one progress line, if anyone is listening. Image stages run
+// alongside the steps and each other, so it is safe for concurrent use.
 func (p *Pipeline) say(format string, args ...any) {
+	p.sayMu.Lock()
+	defer p.sayMu.Unlock()
 	if p.opts.Progress != nil {
 		fmt.Fprintf(p.opts.Progress, "• "+format+"\n", args...)
 	}
@@ -269,25 +243,38 @@ type ImageResult struct {
 	Digest string
 }
 
-// pushedDigest reads back the registry digest the push of img resolved to
-// (docker records it as a RepoDigest once pushed). It's informational, so
-// a failure logs and yields "" rather than failing a run that pushed fine.
-func (p *Pipeline) pushedDigest(ctx context.Context, img *config.Image) string {
-	if len(img.Tags) == 0 {
-		return ""
-	}
-	out, err := p.output(ctx, time.Minute, "", "docker", "image", "inspect",
-		"--format", "{{range .RepoDigests}}{{println .}}{{end}}", ref(img, img.Tags[0]))
-	if err != nil {
-		p.opts.Logger.Printf("[%s] warning: couldn't read back the pushed digest: %v", img.Label(), err)
-		return ""
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if digest, ok := strings.CutPrefix(strings.TrimSpace(line), img.Repository+"@"); ok {
-			return digest
+// runSteps runs cfg's steps in order, a group's steps at the same time,
+// and stops at the first failure. If passed is set, it is called with the
+// name of each step that passes, as it passes (an image built after: it
+// starts then), and the step's stage is closed first. A failed step's
+// stage is ended as it fails, so it is the run's first failed stage even
+// when an image build it stops ends before runSteps returns.
+func (p *Pipeline) runSteps(ctx context.Context, cfg *config.Config, passed func(name string)) error {
+	for _, group := range cfg.StepGroups() {
+		// Stopped (an image build failed, or the run was cancelled): begin
+		// no step that would only be killed.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(group) > 1 {
+			if err := p.runGroup(ctx, cfg, group, passed); err != nil {
+				return err
+			}
+			continue
+		}
+		step := &group[0]
+		p.stage(KindStep, step.Name)
+		p.say("step %s", step.Name)
+		if err := p.runStep(ctx, cfg, step, p.opts.Runner, p.opts.Logger); err != nil {
+			p.closeStage(err)
+			return err
+		}
+		if passed != nil {
+			p.closeStage(nil)
+			passed(step.Name)
 		}
 	}
-	return ""
+	return nil
 }
 
 // runStep runs one step's command through runner, logging it to logger.
@@ -317,13 +304,6 @@ func execOn(ctx context.Context, runner execx.CommandRunner, timeout time.Durati
 		return nil, runner.Run(ctx, dir, name, args...)
 	})
 	return err
-}
-
-// output is exec for a command whose stdout the caller needs.
-func (p *Pipeline) output(ctx context.Context, timeout time.Duration, dir, name string, args ...string) ([]byte, error) {
-	return withDeadline(ctx, timeout, func(ctx context.Context) ([]byte, error) {
-		return p.opts.Runner.Output(ctx, dir, name, args...)
-	})
 }
 
 func withDeadline(ctx context.Context, timeout time.Duration, fn func(context.Context) ([]byte, error)) ([]byte, error) {

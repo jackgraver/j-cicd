@@ -133,6 +133,26 @@ group's steps must be listed one after another and have distinct names.
 Only group steps that don't depend on each other and can't collide (ports,
 container names, shared files).
 
+### When images are built and pushed
+
+A project's images are built at the same time as each other, each as its
+own `build <name>` stage, and each image's `push <name>` stage starts as
+soon as its own build has finished and every step has passed. No image is
+ever pushed before all the steps pass, so tests that fail leave nothing in
+the registry; `build` without `--push` builds and pushes nothing. By
+default the builds start once every step has passed. An image with
+`after: <step>` is built as soon as that step passes, alongside the steps
+that follow; use it only where it was measured to help (a build next to
+e2e can slow both). `after:` must name exactly one step (in a group, the
+build starts when that step passes, not the whole group). Whichever fails
+first is the run's `failure`: a failed step stops the builds in flight, a
+failed build stops the running steps; what was stopped shows as `failed`
+in `stages` but is never the failure. Each build or push reaches the log
+as one block when it ends (after the step that was running then), so
+`logs --stage 'build <name>'` reads it as before. The plan says when each
+image is built (`build after step <step>` or `build after all steps` in
+text, `after` on the image in JSON, absent for after all steps).
+
 ## Merging a pull request
 
 Merge PRs with `j-cicd merge <name> <pr-number>`, never `gh pr merge`, the

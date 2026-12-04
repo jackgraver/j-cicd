@@ -82,11 +82,7 @@ func (p *Plan) Describe() string {
 		fmt.Fprintf(&b, "  %s\n", line)
 	}
 	for _, img := range p.Images {
-		action := "build"
-		if img.Push {
-			action = "build + push"
-		}
-		fmt.Fprintf(&b, "  image:   %s -> %s [%s] (%s)\n", img.Name, img.Repository, strings.Join(img.Tags, ", "), action)
+		fmt.Fprintf(&b, "  image:   %s -> %s [%s] (%s)\n", img.Name, img.Repository, strings.Join(img.Tags, ", "), pipeline.DescribeImage(img))
 	}
 	for _, a := range p.Artifacts {
 		fmt.Fprintf(&b, "  artifact: %s <- %s (must exist after the steps)\n", a.Name, a.Path)

@@ -485,3 +485,36 @@ steps:
   - {name: test, run: c}
 `, "")
 }
+
+func TestLoadImageAfter(t *testing.T) {
+	cfg := loadOK(t, `
+name: demo
+steps:
+  - {name: stamp, run: ./stamp}
+  - {name: vet, group: checks, run: go vet ./...}
+  - {name: e2e, group: checks, run: ./e2e}
+images:
+  - {name: be, repository: r/be, after: stamp}
+  - {name: fe, repository: r/fe, after: vet}
+  - {name: other, repository: r/other}
+`, "")
+	if got := cfg.Images[0].After + "," + cfg.Images[1].After + "," + cfg.Images[2].After; got != "stamp,vet," {
+		t.Errorf("after = %q", got)
+	}
+	for _, tc := range []struct{ name, body, want string }{
+		{"no such step", "name: d\nsteps: [{name: a, run: a}]\nimages: [{name: be, repository: r, after: b}]\n",
+			`images[0] (be): after: "b" is not the name of a step`},
+		{"no steps", "name: d\nimages: [{repository: r, after: b}]\n", `after: "b" is not the name of a step`},
+		{"ambiguous", "name: d\nsteps: [{name: t, group: g, run: a}, {name: t, run: b}]\nimages: [{repository: r, after: t}]\n",
+			`after: "t" names 2 steps`},
+		{"defaulted name", "name: d\nsteps: [{run: a}]\nimages: [{repository: r, after: step 2}]\n", "is not the name of a step"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := loadErr(t, tc.body); !strings.Contains(got, tc.want) {
+				t.Errorf("error = %q, want it to contain %q", got, tc.want)
+			}
+		})
+	}
+	// A defaulted step name can be named.
+	loadOK(t, "name: d\nsteps: [{run: a}]\nimages: [{repository: r, after: step 1}]\n", "")
+}
