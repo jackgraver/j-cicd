@@ -98,8 +98,8 @@ containers or write its own health logic:
    that can't be pulled doesn't cost a backup, and before anything
    changes, so a failed backup cancels the deploy with nothing touched.
    After `pre_deploy`, the project's **`pre_swap`** command runs (if set,
-   and only when its service is among those changing) inside that
-   service's *new* image — see [pre_swap](#pre_swap-migrations-and-the-like).
+   and only when the service whose image it uses is among those changing)
+   in that service's *new* image — see [pre_swap](#pre_swap-migrations-and-the-like).
 6. **Waits for healthy** using the compose healthchecks (`docker inspect`
    health status), bounded by `health_timeout`. `unhealthy`, `exited`,
    `dead` or `restarting` fail immediately; a service with no healthcheck is
@@ -188,6 +188,42 @@ env BACKEND_IMAGE=<repo@sha256:new> FRONTEND_IMAGE=<pinned> ... \
 
 so it gets the service's environment, networks and env file exactly as
 the real deploy does (and the release's compose file, when one is sent).
+
+**In a service the agent doesn't deploy.** `service:` can also name a
+compose service that isn't one of the project's `services:`, with
+`image_from:` naming the one whose new image it runs in. Use it to keep
+what only the command needs out of the long-running container: a
+`migrate` service can hold the database owner's credentials so `backend`
+never does.
+
+```yaml
+    pre_swap:
+      service: migrate                 # any service in the compose file
+      image_from: backend              # run in backend's NEW image
+      command: ["/app/migrate", "up"]
+```
+
+```yaml
+# docker-compose file
+  migrate:
+    image: ${BACKEND_IMAGE}            # must use image_from's image_var
+    profiles: [tools]                  # so a hand-run `up` never starts it
+    environment:
+      DATABASE_OWNER_URL: ...
+    networks: [app-network]
+```
+
+The deploy itself only pulls and starts the project's `services:`, so
+`migrate` never runs except as the pre_swap. Before running it the agent
+checks, with `docker compose config`, that the service is in the compose
+file being deployed and that its `image:` comes out as `image_from`'s
+new image; if not, the deploy is aborted with nothing changed (a fixed
+tag would otherwise quietly run old code). Everything below applies the
+same way, keyed on `image_from`: it is skipped when `image_from` isn't
+changing, and a manual rollback runs it in `image_from`'s older image,
+with the compose file being rolled back to, so that file must have the
+service too. Rolling back to a release from before the service existed
+fails at pre_swap, with nothing changed.
 `--no-deps` means it never starts or recreates anything else: if the
 database isn't running, the command fails rather than compose starting
 it. Output streams into the deploy log like every other command's.
@@ -213,8 +249,8 @@ it. Output streams into the deploy log like every other command's.
   previous release must tolerate a schema one step ahead of it (simple-track's
   does: additive changes only, and it logs a warning). Undoing a schema
   change is a deliberate, manual `/app/migrate down`.
-- **It is skipped when its service isn't changing** (e.g. a
-  frontend-only release).
+- **It is skipped when its service (or `image_from`) isn't changing**
+  (e.g. a frontend-only release).
 - **A manual rollback runs it** in the *older* image, because a rollback
   is an ordinary deploy of the previous release. For `migrate up` that's a
   no-op (the database is already ahead).
@@ -491,7 +527,7 @@ puts an older agent in place).
        pre_deploy: /usr/local/bin/backup-db  # optional; sh -c from the compose dir, before
                                       # containers change; non-zero exit cancels the deploy
        pre_swap:                      # optional; see "pre_swap" above
-         service: backend
+         service: backend             # or an untracked service, with image_from:
          command: ["/app/migrate", "up"]
          timeout: 10m
        services:
