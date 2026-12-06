@@ -195,9 +195,6 @@ func TestPreSwapContainerIsRemovedIfItWontStop(t *testing.T) {
 	}
 }
 
-// withMigrateService is a pre_swap in a compose service the agent doesn't
-// deploy, running in backend's new image: a migrate service that alone
-// holds the database owner's credentials.
 func withMigrateService(t *testing.T) (*Config, *fakeDocker) {
 	t.Helper()
 	cfg := withPreSwap(t, 0)
@@ -205,7 +202,7 @@ func withMigrateService(t *testing.T) (*Config, *fakeDocker) {
 	if err := cfg.validate(); err != nil {
 		t.Fatal(err)
 	}
-	return cfg, &fakeDocker{images: map[string]string{"migrate": "${BACKEND_IMAGE}"}}
+	return cfg, &fakeDocker{composeImages: map[string]string{"migrate": "${BACKEND_IMAGE}"}}
 }
 
 func TestPreSwapRunsInAnUntrackedServiceWithItsImageFromServicesNewImage(t *testing.T) {
@@ -233,9 +230,8 @@ func TestPreSwapRunsInAnUntrackedServiceWithItsImageFromServicesNewImage(t *test
 			t.Errorf("run = %q, want it to contain %q", runs[0], want)
 		}
 	}
-	// Only the project's services are swapped; migrate is never started.
 	if ups := docker.composeCalls("up"); len(ups) != 1 || strings.Contains(ups[0], "migrate") {
-		t.Errorf("up = %q", ups)
+		t.Errorf("up = %q, want one, never starting migrate", ups)
 	}
 }
 
@@ -259,7 +255,7 @@ func TestPreSwapInAnUntrackedServiceRefusesAnotherImage(t *testing.T) {
 			cfg, docker := withMigrateService(t)
 			a := testAgent(cfg, docker)
 			deploy(t, a, []string{beV1}, "")
-			docker.calls, docker.images = nil, images
+			docker.calls, docker.composeImages = nil, images
 
 			err := a.Deploy(context.Background(), "st", []string{beV2}, nil)
 			if err == nil || !strings.Contains(err.Error(), "pre_swap service migrate") || !strings.Contains(err.Error(), "nothing was changed") {

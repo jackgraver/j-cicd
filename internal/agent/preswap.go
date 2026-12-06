@@ -20,15 +20,10 @@ import (
 // images back, not whatever the command did.
 type PreSwap struct {
 	// Service is the compose service the command runs as, with the same
-	// compose file, env file and environment as the deploy itself. It is
-	// one of the project's services:, or, with ImageFrom, any service in
-	// the compose file being deployed (e.g. a migrate service that alone
-	// holds the database owner's credentials).
+	// compose file, env file and environment as the deploy itself.
 	Service string `yaml:"service"`
-	// ImageFrom names the project service (one of services:) whose new
-	// image the command runs in. It is required when Service isn't one of
-	// services:, whose image: must then use the same image_var; when
-	// Service is, it may only name Service itself.
+	// ImageFrom is the project service whose new image an untracked
+	// Service runs in; Service's image: must use its image_var.
 	ImageFrom string `yaml:"image_from,omitempty"`
 	// Command is the command and its arguments, run as-is (no shell).
 	Command []string `yaml:"command"`
@@ -38,32 +33,24 @@ type PreSwap struct {
 }
 
 func (h *PreSwap) validate(p *Project) error {
-	tracked := func(name string) bool {
+	isProjectService := func(name string) bool {
 		return slices.ContainsFunc(p.Services, func(s Service) bool { return s.Name == name })
 	}
 	switch {
 	case h.Service == "":
 		return errors.New("pre_swap.service is required")
-	case tracked(h.Service):
-		if h.ImageFrom != "" && h.ImageFrom != h.Service {
-			// It would run in its own image anyway: compose sets it from
-			// the service's own image_var.
-			return fmt.Errorf("pre_swap.image_from %q: %s is one of the project's services: and runs in its own image; leave image_from out", h.ImageFrom, h.Service)
-		}
-	case h.ImageFrom == "":
-		// Its image_var is how the new image reaches `compose run`.
+	case h.borrowsImage() && isProjectService(h.Service):
+		return fmt.Errorf("pre_swap.image_from %q: %s is one of the project's services: and runs in its own image; leave image_from out", h.ImageFrom, h.Service)
+	case !isProjectService(h.imageService()) && h.ImageFrom == "":
 		return fmt.Errorf("pre_swap.service %q is not one of the project's services:; set pre_swap.image_from to the one whose new image it runs in", h.Service)
-	case !tracked(h.ImageFrom):
+	case !isProjectService(h.imageService()):
 		return fmt.Errorf("pre_swap.image_from %q must be one of the project's services:", h.ImageFrom)
-	}
-	if len(h.Command) == 0 || h.Command[0] == "" {
+	case len(h.Command) == 0 || h.Command[0] == "":
 		return errors.New("pre_swap.command is required")
 	}
 	return nil
 }
 
-// imageService is the project service whose new image the command runs
-// in, and whose change decides whether it runs at all.
 func (h *PreSwap) imageService() string {
 	if h.ImageFrom != "" {
 		return h.ImageFrom
@@ -71,9 +58,12 @@ func (h *PreSwap) imageService() string {
 	return h.Service
 }
 
+// borrowsImage reports whether Service runs in another service's image.
+func (h *PreSwap) borrowsImage() bool { return h.imageService() != h.Service }
+
 // PreSwapName names the pre_swap container if the plan runs one: the
-// project has a pre_swap whose image service is among those about to
-// change. Named, so it can be found and stopped if it has to be.
+// service whose image it runs in is among those about to change. Named,
+// so it can be found and stopped if it has to be.
 func (t *composeTarget) PreSwapName(p Plan) string {
 	h := t.proj.PreSwap
 	if h == nil {
@@ -102,8 +92,8 @@ func (t *composeTarget) PreSwap(ctx context.Context, p Plan, name string) error 
 
 	rs := p.to()
 	proj, env := t.withCompose(rs[ComposeComponent]), imageEnv(t.proj, rs)
-	if h.ImageFrom != "" && h.ImageFrom != h.Service {
-		if err := t.checkPreSwapImage(hctx, proj, env, rs[h.ImageFrom].Ref); err != nil {
+	if h.borrowsImage() {
+		if err := t.checkBorrowedImage(hctx, proj, env, rs[h.ImageFrom].Ref); err != nil {
 			return err
 		}
 	}
@@ -132,12 +122,10 @@ func (t *composeTarget) PreSwap(ctx context.Context, p Plan, name string) error 
 	}
 }
 
-// checkPreSwapImage makes sure an untracked pre_swap service would run in
-// the image it is meant to. Nothing else ties it to image_from's
-// image_var, so an image: written another way (a fixed tag, say) would
-// otherwise quietly run the command from an old image. A compose file
-// without the service fails here too, with compose's own message.
-func (t *composeTarget) checkPreSwapImage(ctx context.Context, proj *Project, env []string, want string) error {
+// checkBorrowedImage makes sure an untracked pre_swap service resolves to
+// image_from's new image. Nothing else ties its image: to that image_var,
+// and a fixed tag there would quietly run the command from an old image.
+func (t *composeTarget) checkBorrowedImage(ctx context.Context, proj *Project, env []string, want string) error {
 	h := t.proj.PreSwap
 	out, err := t.a.composeOutput(ctx, proj, env, "config", "--format", "json", h.Service)
 	if err != nil {
