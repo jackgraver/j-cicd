@@ -69,7 +69,8 @@ type Project struct {
 	// (e.g. "backend=7fc0b4b12345") describe what is about to change.
 	PreDeploy string `yaml:"pre_deploy,omitempty"`
 	// PreSwap runs a command in one service's new image after pre_deploy
-	// and before any container changes (e.g. database migrations).
+	// and before any container changes (e.g. database migrations), as that
+	// service or as another compose service using its image (image_from).
 	PreSwap  *PreSwap  `yaml:"pre_swap,omitempty"`
 	Services []Service `yaml:"services,omitempty"`
 

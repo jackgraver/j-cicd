@@ -2,10 +2,12 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +35,10 @@ type fakeDocker struct {
 	health  map[string]string // ref -> "status health"
 	failOn  string
 	hangOn  string // a matching command blocks until cancelled
+	// images is the image: each service has in the compose file, for
+	// `compose config`; ${VAR} is replaced from the call's env. A
+	// service not listed isn't in the compose file.
+	images map[string]string
 }
 
 func (f *fakeDocker) Run(ctx context.Context, dir, name string, args ...string) error {
@@ -61,6 +67,9 @@ func (f *fakeDocker) Run(ctx context.Context, dir, name string, args ...string) 
 var serviceVars = map[string]string{"backend": "BACKEND_IMAGE", "frontend": "FRONTEND_IMAGE"}
 
 func (f *fakeDocker) Output(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	if name == "env" && slices.Contains(args, "config") { // compose config --format json <svc>
+		return f.composeConfig(args)
+	}
 	if name == "env" { // compose ps -a -q <svc>
 		return []byte("cid-" + args[len(args)-1] + "\n"), nil
 	}
@@ -77,6 +86,21 @@ func (f *fakeDocker) Output(ctx context.Context, dir, name string, args ...strin
 		return []byte(h + "\n"), nil
 	}
 	return []byte("running healthy\n"), nil
+}
+
+func (f *fakeDocker) composeConfig(args []string) ([]byte, error) {
+	f.calls = append(f.calls, "env "+strings.Join(args, " "))
+	svc := args[len(args)-1]
+	image, ok := f.images[svc]
+	if !ok {
+		return nil, errors.New("exit status 1") // compose: no such service
+	}
+	for _, a := range args {
+		if k, v, ok := strings.Cut(a, "="); ok {
+			image = strings.ReplaceAll(image, "${"+k+"}", v)
+		}
+	}
+	return json.Marshal(map[string]any{"services": map[string]any{svc: map[string]string{"image": image}}})
 }
 
 func (f *fakeDocker) composeCalls(verb string) []string {

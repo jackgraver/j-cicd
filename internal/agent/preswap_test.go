@@ -194,3 +194,102 @@ func TestPreSwapContainerIsRemovedIfItWontStop(t *testing.T) {
 		t.Errorf("steps = %v, want %v", got, want)
 	}
 }
+
+// withMigrateService is a pre_swap in a compose service the agent doesn't
+// deploy, running in backend's new image: a migrate service that alone
+// holds the database owner's credentials.
+func withMigrateService(t *testing.T) (*Config, *fakeDocker) {
+	t.Helper()
+	cfg := withPreSwap(t, 0)
+	cfg.Projects[0].PreSwap.Service, cfg.Projects[0].PreSwap.ImageFrom = "migrate", "backend"
+	if err := cfg.validate(); err != nil {
+		t.Fatal(err)
+	}
+	return cfg, &fakeDocker{images: map[string]string{"migrate": "${BACKEND_IMAGE}"}}
+}
+
+func TestPreSwapRunsInAnUntrackedServiceWithItsImageFromServicesNewImage(t *testing.T) {
+	cfg, docker := withMigrateService(t)
+	a := testAgent(cfg, docker)
+	deploy(t, a, []string{beV1, feV1}, "")
+	docker.calls = nil
+	deploy(t, a, []string{beV2, feV1}, "")
+
+	if got, want := docker.steps(), []string{"pull", "pre_deploy", "pre_swap", "up"}; !slices.Equal(got, want) {
+		t.Errorf("steps = %v, want %v", got, want)
+	}
+	if checks := docker.composeCalls("config"); len(checks) != 1 || !strings.HasSuffix(checks[0], " config --format json migrate") {
+		t.Errorf("config calls = %q, want one checking migrate's image", checks)
+	}
+	runs := docker.preSwapCalls()
+	if len(runs) != 1 {
+		t.Fatalf("run calls = %q", runs)
+	}
+	for _, want := range []string{
+		"env BACKEND_IMAGE=" + beV2Digest + " FRONTEND_IMAGE=" + feV1Digest + " docker compose -f /opt/st/compose.yml --env-file /opt/st/.env run --rm --no-deps -T --name st-pre-swap-",
+		" migrate /app/migrate up",
+	} {
+		if !strings.Contains(runs[0], want) {
+			t.Errorf("run = %q, want it to contain %q", runs[0], want)
+		}
+	}
+	// Only the project's services are swapped; migrate is never started.
+	if ups := docker.composeCalls("up"); len(ups) != 1 || strings.Contains(ups[0], "migrate") {
+		t.Errorf("up = %q", ups)
+	}
+}
+
+func TestPreSwapInAnUntrackedServiceSkippedWhenItsImageFromIsNotChanging(t *testing.T) {
+	cfg, docker := withMigrateService(t)
+	a := testAgent(cfg, docker)
+	deploy(t, a, []string{beV1, feV1}, "")
+	docker.calls = nil
+	deploy(t, a, []string{beV1, "ghcr.io/o/fe:c2"}, "")
+	if runs := docker.preSwapCalls(); len(runs) != 0 {
+		t.Errorf("run = %q, want none: backend isn't changing", runs)
+	}
+}
+
+func TestPreSwapInAnUntrackedServiceRefusesAnotherImage(t *testing.T) {
+	for name, images := range map[string]map[string]string{
+		"fixed tag":       {"migrate": "ghcr.io/o/be:latest"},
+		"not in the file": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, docker := withMigrateService(t)
+			a := testAgent(cfg, docker)
+			deploy(t, a, []string{beV1}, "")
+			docker.calls, docker.images = nil, images
+
+			err := a.Deploy(context.Background(), "st", []string{beV2}, nil)
+			if err == nil || !strings.Contains(err.Error(), "pre_swap service migrate") || !strings.Contains(err.Error(), "nothing was changed") {
+				t.Fatalf("err = %v", err)
+			}
+			if runs := docker.preSwapCalls(); len(runs) != 0 {
+				t.Errorf("run = %q, want none", runs)
+			}
+			if got := docker.running["BACKEND_IMAGE"]; got != beV1Digest {
+				t.Errorf("backend = %s, want still %s", got, beV1Digest)
+			}
+			if st := state(t, cfg); st.Last.Outcome != OutcomeAborted {
+				t.Errorf("outcome = %s, want %s", st.Last.Outcome, OutcomeAborted)
+			}
+		})
+	}
+}
+
+func TestManualRollbackRunsAnUntrackedPreSwapInTheOlderImage(t *testing.T) {
+	cfg, docker := withMigrateService(t)
+	a := testAgent(cfg, docker)
+	deploy(t, a, []string{beV1}, "")
+	deploy(t, a, []string{beV2}, "")
+	docker.calls = nil
+
+	if err := a.Rollback(context.Background(), "st"); err != nil {
+		t.Fatal(err)
+	}
+	runs := docker.preSwapCalls()
+	if len(runs) != 1 || !strings.Contains(runs[0], "BACKEND_IMAGE="+beV1Digest+" ") || !strings.Contains(runs[0], " migrate /app/migrate up") {
+		t.Errorf("run = %q, want one of migrate in the v1 image", runs)
+	}
+}
