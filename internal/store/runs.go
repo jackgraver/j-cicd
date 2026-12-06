@@ -67,7 +67,11 @@ type Run struct {
 	Config string `json:"config"`
 	// Revision is the git revision the run built ("" if not a git tree).
 	Revision string `json:"revision,omitempty"`
-	Push     bool   `json:"push"`
+	// Tree is the git tree of the clean checkout the run's steps ran in
+	// ("" if they ran in the project directory as on disk): what a pass of
+	// a reusable step is a pass on.
+	Tree string `json:"tree,omitempty"`
+	Push bool   `json:"push"`
 	// Images are the images this run pushed, with the registry digest
 	// each resolved to; Deployed is whether the deploy stage then handed
 	// them to DeployHost. Both are empty for a run that didn't get that far.
@@ -112,6 +116,12 @@ type RunStage struct {
 	// ExitCode is the failing command's exit status, when it had one.
 	ExitCode *int `json:"exit_code,omitempty"`
 	TimedOut bool `json:"timed_out,omitempty"`
+	// ReuseKey identifies a step with reuse: on the run's tree; a passed
+	// stage with one is a pass a later run can reuse.
+	ReuseKey string `json:"reuse_key,omitempty"`
+	// ReusedFrom is the run whose pass of this step was reused instead of
+	// running it.
+	ReusedFrom string `json:"reused_from,omitempty"`
 }
 
 // Failure kinds that aren't a pipeline stage's.

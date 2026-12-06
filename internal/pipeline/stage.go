@@ -44,6 +44,12 @@ type StageResult struct {
 	// didn't fail on one (it passed, timed out, or failed some other way).
 	ExitCode int
 	TimedOut bool
+	// ReuseKey identifies a step that may be reused (see StepReuse): a
+	// passed stage with one is a pass a later run can reuse.
+	ReuseKey string
+	// ReusedFrom is the run whose pass of this step was reused, so the
+	// step didn't run.
+	ReusedFrom string
 }
 
 // StageError is a failure attributed to one stage. Its text is the same
@@ -315,6 +321,21 @@ func (s *Stage) End(err error) bool {
 	t.mu.Unlock()
 	t.deliver([]StageEnd{e})
 	return first
+}
+
+// markSequential records a step's reuse on the running sequential stage.
+func (t *StageTracker) markSequential(r StepReuse) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.seqSet {
+		t.stages[t.seq].ReuseKey, t.stages[t.seq].ReusedFrom = r.Key, r.From
+	}
+}
+
+func (s *Stage) mark(r StepReuse) {
+	s.t.mu.Lock()
+	defer s.t.mu.Unlock()
+	s.t.stages[s.i].ReuseKey, s.t.stages[s.i].ReusedFrom = r.Key, r.From
 }
 
 func (p *Pipeline) stage(kind, name string) { p.opts.Stages.Begin(kind, name) }

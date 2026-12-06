@@ -518,3 +518,19 @@ images:
 	// A defaulted step name can be named.
 	loadOK(t, "name: d\nsteps: [{run: a}]\nimages: [{repository: r, after: step 1}]\n", "")
 }
+
+func TestStepReuse(t *testing.T) {
+	cfg := loadOK(t, "name: demo\nsteps:\n  - name: e2e\n    run: ./e2e.sh\n    reuse: 6h\n  - run: make\n", "")
+	if r := cfg.Steps[0].Reuse; r == nil || r.Duration != 6*time.Hour {
+		t.Errorf("e2e reuse = %v, want 6h", r)
+	}
+	if cfg.Steps[1].Reuse != nil {
+		t.Errorf("unset reuse = %v, want nil", cfg.Steps[1].Reuse)
+	}
+	if msg := loadErr(t, "name: demo\nsteps:\n  - name: e2e\n    run: ./e2e.sh\n    reuse: 0s\n"); !strings.Contains(msg, "reuse must be a positive duration") {
+		t.Errorf("reuse: 0s error = %q", msg)
+	}
+	if msg := loadErr(t, "name: demo\nsteps:\n  - run: x\n    reuse: tree\n"); !strings.Contains(msg, "invalid duration") {
+		t.Errorf("reuse: tree error = %q", msg)
+	}
+}

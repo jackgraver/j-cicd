@@ -15,8 +15,9 @@ import (
 
 // mergeOpts is `merge`'s own flags, and the PR its Validate parsed.
 type mergeOpts struct {
-	Method string `flag:"method" value:"merge|squash|rebase" help:"how GitHub merges it"`
-	Deploy bool   `flag:"deploy" help:"after merging, deploy the merge commit (as j-cicd deploy does); needs branch: and deploy: in the config"`
+	Method  string `flag:"method" value:"merge|squash|rebase" help:"how GitHub merges it"`
+	Deploy  bool   `flag:"deploy" help:"after merging, deploy the merge commit (as j-cicd deploy does); needs branch: and deploy: in the config"`
+	NoReuse bool   `flag:"no-reuse" help:"run every step, even one whose earlier pass on the same tree its reuse: would accept (its passes are still recorded)"`
 
 	// dir is the project ("" for the current directory) and number the
 	// pull request, from the positionals.
@@ -64,7 +65,7 @@ func cmdMerge(ctx context.Context, inv *invocation, o *mergeOpts) error {
 		return mergePlan(ctx, inv, target, o)
 	}
 
-	opts := manager.Options{}
+	opts := manager.Options{NoReuse: o.NoReuse}
 	opts.Echo, opts.Progress = inv.outputMode()
 	run, err := manager.Merge(ctx, st, target, o.number, o.Method, opts)
 	if err != nil && run.ID == "" {
@@ -88,7 +89,7 @@ func cmdMerge(ctx context.Context, inv *invocation, o *mergeOpts) error {
 	if !inv.output.Quiet {
 		log.Printf("deploying merge commit %s", run.PR.MergeCommit)
 	}
-	if err := planAndDeploy(ctx, inv, st, target, run.PR.MergeCommit); err != nil {
+	if err := planAndDeploy(ctx, inv, st, target, run.PR.MergeCommit, o.NoReuse); err != nil {
 		return fmt.Errorf("PR #%d is merged, but the deploy didn't succeed: %w", o.number, err)
 	}
 	return nil

@@ -19,7 +19,8 @@ import (
 // pipeline stops there, as it does after any failed step. It is ended
 // before any sibling it cancelled, so it is also the first failed stage
 // the tracker's OnEnd sees. A sibling cancelled before it began is not
-// started at all, so it isn't recorded as a stage. Each step that passes is
+// started at all, so it isn't recorded as a stage. A step with a pass to
+// reuse isn't run: its stage passes as it starts. Each step that passes is
 // handed to passed, if set, as it passes (see runSteps).
 func (p *Pipeline) runGroup(ctx context.Context, cfg *config.Config, group []config.Step, passed func(name string)) error {
 	// The stage before the group passed; nothing in the group belongs to it.
@@ -37,12 +38,24 @@ func (p *Pipeline) runGroup(ctx context.Context, cfg *config.Config, group []con
 	// run's stages and progress lines), each launched as soon as it has.
 	for i := range group {
 		step := &group[i]
+		r := p.reuse(step)
 		mu.Lock()
 		if gctx.Err() != nil {
 			mu.Unlock()
 			break
 		}
 		st := p.opts.Stages.Start(KindStep, step.Name)
+		st.mark(r)
+		if r.From != "" {
+			p.say("step %s: reused, %s", step.Name, r.Note)
+			fmt.Fprintf(st.Log(), "[%s] not run: %s, on the same source tree\n", step.Name, r.Note)
+			st.End(nil)
+			if passed != nil {
+				passed(step.Name)
+			}
+			mu.Unlock()
+			continue
+		}
 		p.say("step %s", step.Name)
 		mu.Unlock()
 

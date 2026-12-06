@@ -82,7 +82,7 @@ func PlanMerge(ctx context.Context, t Target, number int, method string, deploy 
 		p.Problems = append(p.Problems, err.Error())
 		return p, nil
 	}
-	p.Steps = append(p.Steps, pipeline.PlanSteps(cfg)...)
+	p.Steps = append(p.Steps, pipeline.PlanSteps(cfg, nil)...)
 	if len(p.Steps) == 0 {
 		p.Problems = append(p.Problems, "the merged config has no steps:, so nothing would be tested before merging")
 	}

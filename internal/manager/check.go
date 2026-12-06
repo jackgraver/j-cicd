@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"j-cicd/internal/config"
 	"j-cicd/internal/pipeline"
 	"j-cicd/internal/store"
 )
@@ -78,7 +79,7 @@ func Check(ctx context.Context, st *store.Store, t Target, ref string, opts Opti
 // it: the source (the directory as on disk, or ref's commit) and the steps
 // of the config that would be used. A ref that isn't a commit is a problem
 // in the plan; a config that doesn't load is a *ConfigError.
-func PlanCheck(ctx context.Context, st *store.Store, t Target, ref string) (*Plan, error) {
+func PlanCheck(ctx context.Context, st *store.Store, t Target, ref string, noReuse bool) (*Plan, error) {
 	src, err := localBuild(t)
 	if err != nil {
 		return nil, err
@@ -88,6 +89,7 @@ func PlanCheck(ctx context.Context, st *store.Store, t Target, ref string) (*Pla
 	}
 	plan := &Plan{Project: t.Name, Dir: src.dir, Revision: src.revision, stepsOnly: true}
 	cfg := src.cfg
+	var reuse func(*config.Step) pipeline.StepReuse
 	if ref == "" {
 		// Only a check of the directory takes the project's lock.
 		if active, busy, _ := Busy(st, t.Name); busy {
@@ -109,8 +111,9 @@ func PlanCheck(ctx context.Context, st *store.Store, t Target, ref string) (*Pla
 		}
 		defer prep.cleanup()
 		cfg = prep.cfg
+		reuse = newReuser(st, t.Name, checkoutTree(ctx, prep), "", cfg, noReuse).reuse
 	}
-	plan.Steps = append(plan.Steps, pipeline.PlanSteps(cfg)...)
+	plan.Steps = append(plan.Steps, pipeline.PlanSteps(cfg, reuse)...)
 	return plan, nil
 }
 
@@ -153,5 +156,5 @@ func prepareRef(ctx context.Context, snapDir, dir, configPath string, rel *relea
 		cleanup()
 		return nil, err
 	}
-	return &prepared{dir: buildDir, cfg: cfg, revision: rel.revision, cleanup: cleanup}, nil
+	return &prepared{dir: buildDir, cfg: cfg, revision: rel.revision, fresh: true, cleanup: cleanup}, nil
 }

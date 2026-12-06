@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"j-cicd/internal/config"
 )
@@ -32,13 +33,31 @@ type PlanStep struct {
 	// Group is the step's group: (consecutive steps with the same one run
 	// at the same time).
 	Group string `json:"group,omitempty"`
+	// Reuse is the step's reuse: window, if it has one.
+	Reuse string `json:"reuse,omitempty"`
+	// ReusedFrom is the run whose pass would be reused if the run started
+	// now, and ReuseNote says so; the window may lapse before it does.
+	ReusedFrom string `json:"reused_from,omitempty"`
+	ReuseNote  string `json:"-"`
+	// reuseChecked is whether earlier passes were looked for at all.
+	reuseChecked bool
 }
 
-// PlanSteps are cfg's steps as a plan lists them.
-func PlanSteps(cfg *config.Config) []PlanStep {
+// PlanSteps are cfg's steps as a plan lists them, with what reuse (if
+// set) says about each.
+func PlanSteps(cfg *config.Config, reuse func(*config.Step) StepReuse) []PlanStep {
 	var steps []PlanStep
-	for _, s := range cfg.Steps {
-		steps = append(steps, PlanStep{Name: s.Name, Run: s.Run, Dir: s.Dir, Group: s.Group})
+	for i := range cfg.Steps {
+		s := &cfg.Steps[i]
+		ps := PlanStep{Name: s.Name, Run: s.Run, Dir: s.Dir, Group: s.Group}
+		if s.Reuse != nil {
+			ps.Reuse = shortDuration(s.Reuse.Duration)
+		}
+		if reuse != nil {
+			r := reuse(s)
+			ps.ReusedFrom, ps.ReuseNote, ps.reuseChecked = r.From, r.Note, true
+		}
+		steps = append(steps, ps)
 	}
 	return steps
 }
@@ -62,6 +81,14 @@ func DescribeSteps(steps []PlanStep) []string {
 			} else {
 				line += fmt.Sprintf("  [group %s: the only step in it, so it runs alone]", s.Group)
 			}
+		}
+		switch {
+		case s.ReusedFrom != "":
+			line += fmt.Sprintf("  [reused: %s]", s.ReuseNote)
+		case s.Reuse != "" && s.reuseChecked:
+			line += fmt.Sprintf("  [reuse within %s: no pass to reuse, so it runs]", s.Reuse)
+		case s.Reuse != "":
+			line += fmt.Sprintf("  [reuse within %s]", s.Reuse)
 		}
 		lines = append(lines, line)
 	}
@@ -122,7 +149,7 @@ type PlanDeploy struct {
 // Plan describes what Run(cfg) would do with the pipeline's options.
 func (p *Pipeline) Plan(cfg *config.Config) Plan {
 	var plan Plan
-	plan.Steps = PlanSteps(cfg)
+	plan.Steps = PlanSteps(cfg, p.opts.Reuse)
 	for _, img := range cfg.Images {
 		plan.Images = append(plan.Images, PlanImage{
 			Name: img.Label(), Repository: img.Repository, Tags: img.Tags,
@@ -157,4 +184,16 @@ func (p *Pipeline) Plan(cfg *config.Config) Plan {
 		}
 	}
 	return plan
+}
+
+// shortDuration is d without zero units: "6h", not "6h0m0s".
+func shortDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }
