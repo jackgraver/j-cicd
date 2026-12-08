@@ -67,6 +67,7 @@ steps:                 # optional list of shell commands, run in order
   - name: e2e
     group: checks
     run: ./e2e.sh
+    reuse: 6h           # optional: skip it if it passed on the same source tree within 6h
 images:                 # optional list, one entry per Dockerfile/service
   - name: backend        # optional, just a label for logs
     repository: ghcr.io/owner/my-project-backend
@@ -132,6 +133,21 @@ Design decisions behind it:
   block alone becomes the failure tail. The cost: a grouped step's output
   shows (in `logs -f` and at a terminal) only once it ends. A group of one
   step runs like an ungrouped step.
+- **Step reuse.** A step with `reuse: <duration>` isn't run when the same
+  step passed on the same source tree within that long, so `merge --deploy`
+  runs it once, in the trial (GitHub's merge of the PR has the trial's
+  tree). No cache of its own: a pass is a stage's `reuse_key` in an earlier
+  run's `run.json` (any kind, so pruning drops it too), the sha256 of the
+  clean checkout's git tree (`tree` on the run), every step's definition
+  (for a config outside the tree) and the step's `name`/`run`/`dir`. The
+  revision isn't in it, so steps that read it mustn't opt in. Only runs in
+  a clean checkout (release `branch:`, `check --ref`, `merge`) record or
+  reuse a pass, never the directory on disk; a reuse (`reused_from`) is
+  never reused itself, so a window can't be extended by chaining.
+  `--no-reuse` runs everything. Opt-in per step because steps aren't all
+  pure checks (installs and stamps leave files later stages need) and some
+  ask the network. Code: `internal/manager/reuse.go` (key, lookup), the
+  pipeline only calls `Options.Reuse` (`StepReuse`).
 - **Images: concurrent, pushed only after every step.** Every image is
   built alongside the others and its push starts once its own build is done
   **and every step has passed**: a push before the tests have passed would

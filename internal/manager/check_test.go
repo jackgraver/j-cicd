@@ -78,7 +78,7 @@ func TestCheckFailureIsStructured(t *testing.T) {
 
 func TestPlanCheckListsTheStepsAndRunsNothing(t *testing.T) {
 	st, target := setup(t, twoSteps)
-	plan, err := PlanCheck(context.Background(), st, target, "")
+	plan, err := PlanCheck(context.Background(), st, target, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestPlanCheckListsTheStepsAndRunsNothing(t *testing.T) {
 		t.Errorf("planning recorded %d run(s)", len(runs))
 	}
 	// Not a git repository, so there is no commit to check.
-	if plan, err := PlanCheck(context.Background(), st, target, "main"); err != nil || len(plan.Problems) != 1 {
+	if plan, err := PlanCheck(context.Background(), st, target, "main", false); err != nil || len(plan.Problems) != 1 {
 		t.Errorf("--ref outside git: plan %+v, err %v", plan, err)
 	}
 }

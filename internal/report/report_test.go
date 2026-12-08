@@ -84,3 +84,11 @@ func TestRefusedDeployIsNotInternal(t *testing.T) {
 		t.Errorf("error = %+v", e)
 	}
 }
+
+func TestBriefLineCountsReusedSteps(t *testing.T) {
+	r := store.Run{Project: "app", Revision: "abc123", Status: store.StatusSuccess, Kind: store.KindCheck,
+		Stages: []store.RunStage{{Name: "e2e", Kind: "step", Status: "ok", ReusedFrom: "r1"}, {Name: "lint", Kind: "step", Status: "ok"}}}
+	if got := BriefLine(r); !strings.HasPrefix(got, "ok app abc123 checked ") || !strings.HasSuffix(got, " (1 reused)") {
+		t.Errorf("BriefLine = %q", got)
+	}
+}

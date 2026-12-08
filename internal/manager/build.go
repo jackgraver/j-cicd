@@ -79,7 +79,10 @@ type prepared struct {
 	dir      string
 	cfg      *config.Config
 	revision string
-	cleanup  func()
+	// fresh is whether dir is a clean checkout of a commit (a snapshot),
+	// rather than the project directory as it is on disk.
+	fresh   bool
+	cleanup func()
 }
 
 // prepare resolves what a run of src builds. Without a release it's the
@@ -129,7 +132,7 @@ func prepare(ctx context.Context, src *buildSource, snapDir string, env *runEnv)
 	if cfg.Remote != rel.setting {
 		env.warnf("the config committed on %s doesn't say remote: %q (only your working copy does) — commit it so the setting is part of the project", rel.branch, rel.setting)
 	}
-	return &prepared{dir: buildDir, cfg: cfg, revision: src.revision, cleanup: cleanup}, nil
+	return &prepared{dir: buildDir, cfg: cfg, revision: src.revision, fresh: true, cleanup: cleanup}, nil
 }
 
 // prepareAndExecute runs the pipeline in src's directory, or, with a
@@ -147,6 +150,8 @@ func prepareAndExecute(ctx context.Context, src *buildSource, snapDir string, op
 // execute runs the pipeline prep is ready for and records its results.
 func execute(ctx context.Context, prep *prepared, opts Options, env *runEnv) error {
 	cfg, revision := prep.cfg, prep.revision
+	env.run.Tree = checkoutTree(ctx, prep)
+	reuse := newReuser(env.store, env.run.Project, env.run.Tree, env.run.ID, cfg, opts.NoReuse)
 	p := pipeline.New(prep.dir, pipeline.Options{
 		Push:      opts.Push,
 		Deploy:    opts.Deploy,
@@ -158,6 +163,7 @@ func execute(ctx context.Context, prep *prepared, opts Options, env *runEnv) err
 		Progress:  env.stages,
 		Stages:    env.tracker,
 		Detail:    env.detail,
+		Reuse:     reuse.reuse,
 	})
 	res, err := p.Run(ctx, cfg)
 	recordResult(env.run, res, cfg)

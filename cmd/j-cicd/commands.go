@@ -72,7 +72,8 @@ func (inv *invocation) firstArg() string {
 
 // buildOpts is `build`'s own flags.
 type buildOpts struct {
-	Push bool `flag:"push" help:"push the built images to their registry (nothing is deployed; that is what deploy is for)"`
+	Push    bool `flag:"push" help:"push the built images to their registry (nothing is deployed; that is what deploy is for)"`
+	NoReuse bool `flag:"no-reuse" help:"run every step, even one whose earlier pass on the same tree its reuse: would accept (its passes are still recorded)"`
 }
 
 // cmdBuild is `build`: the steps, then the images and artifacts, without
@@ -83,7 +84,7 @@ func cmdBuild(ctx context.Context, inv *invocation, o *buildOpts) error {
 	if err != nil {
 		return err
 	}
-	return runPipeline(ctx, inv, st, target, manager.Options{Push: o.Push}, "build failed")
+	return runPipeline(ctx, inv, st, target, manager.Options{Push: o.Push, NoReuse: o.NoReuse}, "build failed")
 }
 
 // runPipeline runs (or with --plan, plans) one pipeline run of target and
@@ -99,7 +100,8 @@ func runPipeline(ctx context.Context, inv *invocation, st *store.Store, target m
 
 // checkOpts is `check`'s own flags.
 type checkOpts struct {
-	Ref string `flag:"ref" value:"commit-ish" help:"check this commit (branch, PR head, SHA) in a clean checkout, with the config committed there, instead of the directory as it is on disk"`
+	Ref     string `flag:"ref" value:"commit-ish" help:"check this commit (branch, PR head, SHA) in a clean checkout, with the config committed there, instead of the directory as it is on disk"`
+	NoReuse bool   `flag:"no-reuse" help:"run every step, even one whose earlier pass on the same tree its reuse: would accept (its passes are still recorded)"`
 }
 
 // cmdCheck is `check`: the config's steps against the directory, or against
@@ -110,13 +112,13 @@ func cmdCheck(ctx context.Context, inv *invocation, o *checkOpts) error {
 		return err
 	}
 	if inv.plan.Plan {
-		plan, err := manager.PlanCheck(ctx, st, target, o.Ref)
+		plan, err := manager.PlanCheck(ctx, st, target, o.Ref, o.NoReuse)
 		if err != nil {
 			return inv.planFailed(err, target.Name)
 		}
 		return inv.showPlan(plan, plan.Describe(), plan.Problems, "this check would fail")
 	}
-	opts := manager.Options{}
+	opts := manager.Options{NoReuse: o.NoReuse}
 	opts.Echo, opts.Progress = inv.outputMode()
 	run, err := manager.Check(ctx, st, target, o.Ref, opts)
 	return reportRun(inv, run, err, "check failed", target.Name)
@@ -124,7 +126,8 @@ func cmdCheck(ctx context.Context, inv *invocation, o *checkOpts) error {
 
 // deployOpts is `deploy`'s own flags.
 type deployOpts struct {
-	Commit string `flag:"commit" value:"rev" help:"deploy exactly this commit of the release branch (the revision --plan showed, or an earlier release) instead of its latest"`
+	Commit  string `flag:"commit" value:"rev" help:"deploy exactly this commit of the release branch (the revision --plan showed, or an earlier release) instead of its latest"`
+	NoReuse bool   `flag:"no-reuse" help:"run every step, even one whose earlier pass on the same tree its reuse: would accept (its passes are still recorded)"`
 }
 
 // cmdDeploy is `deploy`: resolve the plan once, show its key lines, then run
@@ -138,22 +141,22 @@ func cmdDeploy(ctx context.Context, inv *invocation, o *deployOpts) error {
 		return err
 	}
 	if inv.plan.Plan {
-		return cmdPlan(ctx, inv, st, target, deployOptions(o.Commit))
+		return cmdPlan(ctx, inv, st, target, deployOptions(o.Commit, o.NoReuse))
 	}
-	return planAndDeploy(ctx, inv, st, target, o.Commit)
+	return planAndDeploy(ctx, inv, st, target, o.Commit, o.NoReuse)
 }
 
 // deployOptions are the manager options of a deploy of commit ("" for the
 // release branch's latest).
-func deployOptions(commit string) manager.Options {
-	return manager.Options{Push: true, Deploy: true, Commit: commit}
+func deployOptions(commit string, noReuse bool) manager.Options {
+	return manager.Options{Push: true, Deploy: true, Commit: commit, NoReuse: noReuse}
 }
 
 // planAndDeploy is deploy once its target is resolved: plan (pinned to
 // commit, if set), refuse what the plan says would fail, then run pinned
 // to the planned commit.
-func planAndDeploy(ctx context.Context, inv *invocation, st *store.Store, target manager.Target, commit string) error {
-	opts := deployOptions(commit)
+func planAndDeploy(ctx context.Context, inv *invocation, st *store.Store, target manager.Target, commit string, noReuse bool) error {
+	opts := deployOptions(commit, noReuse)
 	plan, err := manager.MakePlan(ctx, st, target, opts)
 	if err != nil {
 		if configErr := (*manager.ConfigError)(nil); errors.As(err, &configErr) {
@@ -282,6 +285,11 @@ func logRun(run store.Run) {
 		line += ", commit " + run.Revision
 	}
 	log.Printf("%s (output: j-cicd logs %s)", line, run.ID)
+	for _, st := range run.Stages {
+		if st.ReusedFrom != "" {
+			log.Printf("  reused %s: passed in run %s on the same tree, so it didn't run", st.Name, st.ReusedFrom)
+		}
+	}
 	for _, img := range run.Images {
 		ref := img.Repository + ":" + strings.Join(img.Tags, ",")
 		if img.Digest != "" {

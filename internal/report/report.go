@@ -105,9 +105,10 @@ func ErrorOf(err error, exitCode int, project string) Error {
 
 // BriefLine is --brief's whole output for a run that succeeded:
 //
-//	ok simple-track 7b2eed0ec256 deployed verified 43s
+//	ok simple-track 7b2eed0ec256 deployed verified 43s (2 reused)
 //
-// The words after the revision say what the run did.
+// The words after the revision say what the run did; the count at the
+// end, the steps that didn't run because an earlier pass was reused.
 func BriefLine(r store.Run) string {
 	rev := r.Revision
 	if rev == "" {
@@ -134,7 +135,20 @@ func BriefLine(r store.Run) string {
 		words = append(words, "verified")
 	}
 	words = append(words, fmt.Sprintf("%.0fs", r.Duration().Seconds()))
+	if n := reusedSteps(r); n > 0 {
+		words = append(words, fmt.Sprintf("(%d reused)", n))
+	}
 	return strings.Join(words, " ")
+}
+
+func reusedSteps(r store.Run) int {
+	n := 0
+	for _, s := range r.Stages {
+		if s.ReusedFrom != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // BriefFailure is --brief's output for a run that didn't succeed: only

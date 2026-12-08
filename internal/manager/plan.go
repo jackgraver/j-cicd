@@ -198,8 +198,9 @@ func MakePlan(ctx context.Context, st *store.Store, t Target, opts Options) (*Pl
 	defer prep.cleanup()
 	plan.Warnings = append(plan.Warnings, env.warnings...)
 
+	reuse := newReuser(st, t.Name, checkoutTree(ctx, prep), "", prep.cfg, opts.NoReuse)
 	p := pipeline.New(prep.dir, pipeline.Options{
-		Push: opts.Push, Deploy: opts.Deploy, Revision: plan.Revision,
+		Push: opts.Push, Deploy: opts.Deploy, Revision: plan.Revision, Reuse: reuse.reuse,
 	})
 	plan.Plan = p.Plan(prep.cfg)
 	return plan, nil

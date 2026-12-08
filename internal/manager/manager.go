@@ -44,6 +44,9 @@ type Options struct {
 	Commit string
 	// StepsOnly runs only the config's steps (see pipeline.Options).
 	StepsOnly bool
+	// NoReuse runs every step, even one with an earlier pass to reuse
+	// (reuse: in the config). Its passes are still recorded.
+	NoReuse bool
 	// Echo, if set, also receives everything written to the run log (the
 	// CLI passes stderr so a foreground run is visible as it happens).
 	Echo io.Writer

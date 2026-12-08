@@ -68,6 +68,11 @@ type Step struct {
 	// Timeout overrides the config-level timeout for this step. An
 	// explicit 0 means no limit.
 	Timeout *Duration `yaml:"timeout,omitempty"`
+	// Reuse, if set, lets a run skip this step when the same step passed
+	// on the same source tree within this long. Only for steps whose
+	// result depends on nothing but the tree: not ones that read the
+	// revision, leave files later stages need, or ask the network.
+	Reuse *Duration `yaml:"reuse,omitempty"`
 }
 
 // Image describes how to package one service as a container image and
@@ -192,6 +197,9 @@ func (c *Config) applyDefaults(revision string) error {
 		}
 		if step.Name == "" {
 			step.Name = fmt.Sprintf("step %d", i+1)
+		}
+		if step.Reuse != nil && step.Reuse.Duration <= 0 {
+			return fmt.Errorf("steps[%d] (%s): reuse must be a positive duration like \"6h\"", i, step.Name)
 		}
 	}
 	if err := c.validateGroups(); err != nil {

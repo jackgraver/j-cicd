@@ -133,6 +133,31 @@ group's steps must be listed one after another and have distinct names.
 Only group steps that don't depend on each other and can't collide (ports,
 container names, shared files).
 
+### Steps that reuse an earlier pass
+
+A step with `reuse: <duration>` (e.g. `reuse: 6h`) isn't run again when the
+same step passed on the same source tree within that long, so a PR's tests
+run once: in the `merge` trial, not again in the deploy that follows. The
+tree of a squash, merge or rebase of the PR onto the base it was tested on
+is the one the trial tested. The pass is looked up in the project's recorded
+runs (any kind: `merge`, `check --ref`, `build`, `deploy`), keyed on the git
+tree of the clean checkout, the step's `name`, `run` and `dir`, and every
+step's definition; a different tree or config runs it. Only runs from a clean
+checkout record or reuse passes (`check --ref`, `merge`, and `build` or
+`deploy` of a `branch:`), never the directory as on disk. A reused step's
+stage passes in 0s with `reused_from: <run id>` (in `--json`, `history
+--json` and the final status lines; `-o brief` ends with `(N reused)`); its
+log section and the progress line say which run passed it. The plan marks it
+`[reused: passed in <kind> <id> (started 12m ago)]` (`reused_from` in JSON),
+though the window may lapse before the run. `--no-reuse` (`build`, `check`,
+`deploy`, `merge`) runs every step and still records its passes.
+
+Give `reuse:` only to steps whose result depends on nothing but the tree:
+not one that reads the revision (`$J_CICD_REVISION`, `git rev-parse HEAD`),
+one that leaves files later stages need (an install, a version stamp), or
+one that asks the network for something that changes (a vulnerability
+database). Those must run every time.
+
 ### When images are built and pushed
 
 A project's images are built at the same time as each other, each as its
@@ -182,7 +207,8 @@ PR wasn't merged. The run is recorded as kind `merge` with a `pr` object
 (`number`, `base`, `base_commit`, `head`, `method`, `merged`,
 `merge_commit`).
 
-`merge --deploy` deploys the merge commit straight after, as `deploy` would.
+`merge --deploy` deploys the merge commit straight after, as `deploy` would
+(steps with `reuse:` that passed in the trial aren't run again).
 It needs `branch:`, `deploy:` and a release branch fetched from the remote
 the PR merges on (not `remote: none`), all checked before merging. Only use
 it when the user said to deploy. Stdout then carries the deploy's result

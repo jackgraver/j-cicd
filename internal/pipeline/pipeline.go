@@ -72,6 +72,22 @@ type Options struct {
 	// that no command printed (the verify checks' attempts), so a caller can
 	// show them with the stage's own output. Nil means none.
 	Detail io.Writer
+	// Reuse, if set, is asked about each step before it runs: a step with
+	// an earlier pass to reuse doesn't run. Nil means every step runs.
+	Reuse func(step *config.Step) StepReuse
+}
+
+// StepReuse is what a run knows about reusing one step's result.
+type StepReuse struct {
+	// Key identifies the step on this source tree; "" if it can't be
+	// reused (no reuse: in the config, or no clean tree to key it on). A
+	// pass is recorded with it.
+	Key string
+	// From is the run whose pass of the step is reused, "" to run it.
+	From string
+	// Note says where the pass came from, for the log and the plan
+	// ("passed in merge 20261203-053930-d6383d (started 12m ago)").
+	Note string
 }
 
 // Pipeline runs one project's pipeline.
@@ -263,7 +279,18 @@ func (p *Pipeline) runSteps(ctx context.Context, cfg *config.Config, passed func
 			continue
 		}
 		step := &group[0]
+		r := p.reuse(step)
 		p.stage(KindStep, step.Name)
+		p.opts.Stages.markSequential(r)
+		if r.From != "" {
+			p.say("step %s: reused, %s", step.Name, r.Note)
+			p.opts.Logger.Printf("[%s] not run: %s, on the same source tree", step.Name, r.Note)
+			p.closeStage(nil)
+			if passed != nil {
+				passed(step.Name)
+			}
+			continue
+		}
 		p.say("step %s", step.Name)
 		if err := p.runStep(ctx, cfg, step, p.opts.Runner, p.opts.Logger); err != nil {
 			p.closeStage(err)
@@ -275,6 +302,13 @@ func (p *Pipeline) runSteps(ctx context.Context, cfg *config.Config, passed func
 		}
 	}
 	return nil
+}
+
+func (p *Pipeline) reuse(step *config.Step) StepReuse {
+	if p.opts.Reuse == nil {
+		return StepReuse{}
+	}
+	return p.opts.Reuse(step)
 }
 
 // runStep runs one step's command through runner, logging it to logger.

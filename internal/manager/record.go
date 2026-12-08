@@ -42,6 +42,8 @@ type runEnv struct {
 	// command printed: the failure tail includes them.
 	detail io.Writer
 	run    *store.Run
+	// store holds the run, and the earlier runs whose passes it may reuse.
+	store *store.Store
 	// warnings collects every warnf, for callers that report them
 	// themselves (Plan).
 	warnings []string
@@ -127,7 +129,7 @@ func record(ctx context.Context, st *store.Store, r store.Run, opts Options, wha
 		}
 		saveStages()
 	}
-	env := &runEnv{out: cmdOut, log: logger, progress: progress, run: &h.Run, stages: progress, tracker: tracker, detail: tail}
+	env := &runEnv{out: cmdOut, log: logger, progress: progress, run: &h.Run, stages: progress, tracker: tracker, detail: tail, store: st}
 	runErr := fn(env)
 	// Whatever began a stage has ended it by now (a pipeline ends its last
 	// one as Run returns), so this is every stage with its outcome.
@@ -274,7 +276,8 @@ func seconds(d time.Duration) float64 { return d.Round(100 * time.Millisecond).S
 func runStages(stages []pipeline.StageResult) []store.RunStage {
 	var out []store.RunStage
 	for _, s := range stages {
-		rs := store.RunStage{Name: s.Name, Kind: s.Kind, Status: s.Status, Seconds: seconds(s.Duration), TimedOut: s.TimedOut}
+		rs := store.RunStage{Name: s.Name, Kind: s.Kind, Status: s.Status, Seconds: seconds(s.Duration), TimedOut: s.TimedOut,
+			ReuseKey: s.ReuseKey, ReusedFrom: s.ReusedFrom}
 		if s.ExitCode >= 0 {
 			code := s.ExitCode
 			rs.ExitCode = &code

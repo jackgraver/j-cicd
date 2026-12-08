@@ -312,7 +312,7 @@ func trialMerge(ctx context.Context, snapDir string, m *mergeSetup, env *runEnv)
 		cleanup()
 		return nil, err
 	}
-	return &prepared{dir: buildDir, cfg: cfg, revision: m.headRev, cleanup: cleanup}, nil
+	return &prepared{dir: buildDir, cfg: cfg, revision: m.headRev, fresh: true, cleanup: cleanup}, nil
 }
 
 // mergeOnGitHub merges the PR, provided the base branch hasn't moved since
