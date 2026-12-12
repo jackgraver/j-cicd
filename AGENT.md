@@ -500,9 +500,15 @@ puts an older agent in place).
 
 ### On the VPS
 
-1. **Install the binary.** Build it on any machine with Go:
+1. **Install the binary, once.** Build it on any machine with Go:
    `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o j-cicd-agent ./cmd/j-cicd-agent`,
-   then copy it to `/usr/local/bin/j-cicd-agent`.
+   then copy it to `/usr/local/bin/j-cicd-agent`. This is for the first
+   install only. Upgrades go through j-cicd: the agent is a files project
+   (`.cicd-vps-agent.yaml`, registered as `j-cicd-vps-agent`; see
+   [Files projects](#files-projects-binaries-and-systemd-services)), so `j-cicd deploy j-cicd-vps-agent`
+   has the running agent install, check and, on failure, roll back its
+   successor. A project that needs a newer agent (a new config key, a new
+   protocol) deploys after that, not after a hand-built copy.
 2. **A deploy user** that can run docker (e.g. in the `docker` group). Docker
    socket access is root-equivalent; that's unavoidable for something that
    drives compose, and is why the agent is kept small and separate.
