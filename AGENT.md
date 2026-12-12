@@ -133,7 +133,8 @@ Everything that crosses between the binaries is defined once, in
   2: upgrade j-cicd-agent on <host>`. An agent from before the handshake
   has no `hello` and counts as protocol 1. A `deploy.timeout` shorter than
   the agent's worst case (a deploy, its rollback, the pre_swap grace) is
-  raised to it, with a warning, so a slow deploy isn't cut off.
+  raised to it (a line in the run log, not a warning: it's always the
+  right call), so a slow deploy isn't cut off.
 - **Request.** Every deploy and rollback is `j-cicd-agent request` with one
   tar bundle on stdin: `manifest.json` first (request id = the run id,
   operation, project, kind, revision, image refs, and every payload entry

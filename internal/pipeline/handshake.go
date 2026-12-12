@@ -72,7 +72,9 @@ func (p *Pipeline) handshake(ctx context.Context, cfg *config.Config) error {
 		p.agentGrace = worst + time.Minute
 		if timeout := cfg.DeployTimeout(DefaultTimeout); timeout > 0 && timeout < worst {
 			p.agentWait = worst + time.Minute
-			p.warnf("deploy.timeout (%s) is shorter than the agent's worst case on %s (%s: a deploy, its rollback and the pre_swap grace); waiting up to %s instead, so a slow deploy isn't cut off mid-way", timeout, where, worst, p.agentWait)
+			// Not a warning: raising the wait is always right, and a warning on
+			// every deploy only teaches people to skip warnings.
+			p.opts.Logger.Printf("[preflight] waiting up to %s for the agent, its worst case on %s (%s: a deploy, its rollback and the pre_swap grace) plus a minute, rather than deploy.timeout (%s)", p.agentWait, where, worst, timeout)
 		}
 	}
 	if j := h.OpenJournal; j != nil {
