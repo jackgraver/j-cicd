@@ -29,6 +29,17 @@ const stateVersion = 2
 // file named in the agent config.
 const ComposeComponent = "compose-file"
 
+// SpecComponent is the component name of a compose project's spec (see
+// Spec): "sha256:<hex>" of a stored spec, or "" for the agent config's
+// own services: and pre_swap.
+const SpecComponent = "agent-spec"
+
+// releaseFileComponent reports whether a component is a file the release
+// carries (compose file, spec) rather than a service or an installed file.
+func releaseFileComponent(name string) bool {
+	return name == ComposeComponent || name == SpecComponent
+}
+
 // Kind is what a project deploys.
 type Kind string
 

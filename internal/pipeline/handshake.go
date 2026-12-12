@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"j-cicd/internal/agent"
 	"j-cicd/internal/config"
 	"j-cicd/internal/protocol"
 	"j-cicd/internal/transport"
@@ -62,8 +63,15 @@ func (p *Pipeline) handshake(ctx context.Context, cfg *config.Config) error {
 	if h.Project == nil {
 		return fmt.Errorf("j-cicd-agent on %s has no project %q in its config (deploy.project names it)", where, cfg.Deploy.Project)
 	}
-	if err := checkComponents(cfg, h.Project, where); err != nil {
+	if err := checkFeatures(cfg, h, where); err != nil {
 		return err
+	}
+	// With a spec, the release brings its own services; the agent's
+	// current ones (from its config or the last release) don't apply.
+	if cfg.Deploy.AgentSpec == "" {
+		if err := checkComponents(cfg, h.Project, where); err != nil {
+			return err
+		}
 	}
 	p.opts.Logger.Printf("[preflight] agent on %s: j-cicd-agent %s, protocol %d", where, h.AgentVersion, h.Protocol)
 
@@ -85,6 +93,41 @@ func (p *Pipeline) handshake(ctx context.Context, cfg *config.Config) error {
 		}
 	}
 	return nil
+}
+
+// CheckAgent is the handshake on its own, for a plan: it asks the agent
+// where cfg deploys whether it can take this deploy, changing nothing,
+// and returns why not, with any warnings (an agent busy with another
+// request, an interrupted deploy it will roll back first).
+func (p *Pipeline) CheckAgent(ctx context.Context, cfg *config.Config) (warnings []string, err error) {
+	p.warnings = nil
+	err = p.handshake(ctx, cfg)
+	return p.warnings, err
+}
+
+// checkFeatures checks that the agent supports what this deploy uses
+// beyond the protocol.
+func checkFeatures(cfg *config.Config, h *protocol.Hello, where string) error {
+	var need []string
+	if cfg.Deploy.AgentSpec != "" {
+		need = append(need, agent.FeatureAgentSpec)
+	}
+	for _, f := range need {
+		if !slices.Contains(h.Features, f) {
+			return &AgentTooOldError{Where: where, Version: h.AgentVersion, Feature: f}
+		}
+	}
+	return nil
+}
+
+// AgentTooOldError is an agent that speaks the protocol but lacks a
+// feature the deploy uses.
+type AgentTooOldError struct {
+	Where, Version, Feature string
+}
+
+func (e *AgentTooOldError) Error() string {
+	return fmt.Sprintf("j-cicd-agent %s on %s doesn't support %q, which this deploy uses (deploy.agent_spec); upgrade it with j-cicd deploy j-cicd-vps-agent (or the project that installs the agent there), then deploy again", orDash(e.Version), e.Where, e.Feature)
 }
 
 // checkComponents checks that the agent's project deploys what cfg sends:
@@ -149,6 +192,7 @@ func exitCode(err error) int {
 // would otherwise be lost among hidden output.
 func (p *Pipeline) warnf(format string, args ...any) {
 	p.opts.Logger.Printf("warning: "+format, args...)
+	p.warnings = append(p.warnings, fmt.Sprintf(format, args...))
 	if p.opts.Progress != nil {
 		fmt.Fprintf(p.opts.Progress, "warning: "+format+"\n", args...)
 	}

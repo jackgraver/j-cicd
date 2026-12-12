@@ -378,6 +378,7 @@ func TestLoadRejectsBadArtifacts(t *testing.T) {
 		"both listed":  {both + "deploy: {host: h, images: [be], artifacts: [bin]}\n", "one kind"},
 		"unknown":      {both + "deploy: {host: h, artifacts: [nope]}\n", "no artifacts: entry"},
 		"compose file": {"name: d\nartifacts: [{name: b, path: b}]\ndeploy: {host: h, compose_file: c.yml}\n", "compose_file goes with images"},
+		"agent spec":   {"name: d\nartifacts: [{name: b, path: b}]\ndeploy: {host: h, agent_spec: s.yaml}\n", "agent_spec goes with images"},
 		"host + local": {"name: d\nartifacts: [{name: b, path: b}]\ndeploy: {host: h, local: true}\n", "not both"},
 	}
 	for name, tc := range cases {

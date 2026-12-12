@@ -17,7 +17,7 @@ func composeHash(data string) string {
 // usesCompose reports whether a compose command ran the release compose
 // file with the given contents, from the configured project directory.
 func usesCompose(cfg *Config, cmd, data string) bool {
-	return strings.Contains(cmd, " docker compose --project-directory /opt/st -f "+composePath(cfg.StateDir, "st", composeHash(data))+" ")
+	return strings.Contains(cmd, " docker compose --project-directory /opt/st -f "+composeFiles.path(cfg.StateDir, "st", composeHash(data))+" ")
 }
 
 func deploy(t *testing.T, a *Agent, refs []string, compose string) {
@@ -40,7 +40,7 @@ func TestComposeSentWithDeployIsStoredAndUsed(t *testing.T) {
 	if len(ups) != 1 || !usesCompose(cfg, ups[0], "services: v1\n") {
 		t.Errorf("up = %q", ups)
 	}
-	if data, err := os.ReadFile(composePath(cfg.StateDir, "st", composeHash("services: v1\n"))); err != nil || string(data) != "services: v1\n" {
+	if data, err := os.ReadFile(composeFiles.path(cfg.StateDir, "st", composeHash("services: v1\n"))); err != nil || string(data) != "services: v1\n" {
 		t.Errorf("stored compose = %q, %v", data, err)
 	}
 	if c := state(t, cfg).Components[ComposeComponent]; c == nil || c.Current.Ref != "sha256:"+composeHash("services: v1\n") || c.Previous == nil || c.Previous.Ref != "" {
@@ -150,7 +150,7 @@ func TestOldComposeFilesArePruned(t *testing.T) {
 	for _, c := range []string{"v1", "v2", "v3"} {
 		deploy(t, a, []string{beV1}, c)
 	}
-	entries, err := os.ReadDir(composeDir(cfg.StateDir, "st"))
+	entries, err := os.ReadDir(composeFiles.dir(cfg.StateDir, "st"))
 	if err != nil {
 		t.Fatal(err)
 	}

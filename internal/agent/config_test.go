@@ -51,7 +51,7 @@ func TestLoadConfigRejects(t *testing.T) {
 		"typo":                          {strings.Replace(validConfig, "compose_file", "compose", 1), "compose"},
 		"bad name":                      {strings.Replace(validConfig, "simple-track", "../etc", 1), "must contain only"},
 		"no compose file":               {"projects:\n  - name: st\n    services:\n" + svc("be", "BE", "r"), "compose_file is required"},
-		"no services":                   {"projects:\n  - name: st\n    compose_file: /c.yml\n", "at least one service"},
+		"reserved service name":         {head + svc("agent-spec", "A", "r"), "reserved"},
 		"bad var":                       {head + svc("be", "BE-IMAGE", "r"), "not a valid variable name"},
 		"dup repository":                {head + svc("be", "A", "r") + svc("fe", "B", "r"), "mapped to two services"},
 		"dup var":                       {head + svc("be", "A", "r1") + svc("fe", "A", "r2"), "used by two services"},

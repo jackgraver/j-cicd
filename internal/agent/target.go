@@ -149,6 +149,8 @@ type Request struct {
 	Revision string
 	// Compose, if not nil, is the compose file that goes with the images.
 	Compose []byte
+	// Spec, if not nil, is the release's spec (see Spec).
+	Spec []byte
 	// Artifacts, if not nil, is a tar of the files being deployed. Files
 	// already in the agent's store needn't be in it.
 	Artifacts io.Reader

@@ -104,6 +104,8 @@ type Pipeline struct {
 	// inspectDocker diagnoses an unreachable Docker daemon. Tests replace
 	// it; the real one probes the local socket.
 	inspectDocker func() dockerDiagnosis
+	// warnings are what warnf said, for CheckAgent.
+	warnings []string
 	// sayMu serialises progress lines.
 	sayMu sync.Mutex
 }

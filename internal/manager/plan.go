@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -102,6 +103,12 @@ func (p *Plan) Describe() string {
 			what = strings.Join(d.Artifacts, " ") + " (sent by sha256 on stdin)"
 		}
 		fmt.Fprintf(&b, "  deploy:  %s %s deploy %s %s\n", via, d.Command, d.Project, what)
+		if d.Compose != "" {
+			fmt.Fprintf(&b, "  compose: %s (sent with the release)\n", d.Compose)
+		}
+		if d.AgentSpec != "" {
+			fmt.Fprintf(&b, "  agent spec: %s (sent with the release: its services and pre_swap)\n", d.AgentSpec)
+		}
 	}
 	if d := p.Deploy; d != nil {
 		for _, u := range d.Verify {
@@ -206,10 +213,21 @@ func MakePlan(ctx context.Context, st *store.Store, t Target, opts Options) (*Pl
 	plan.Warnings = append(plan.Warnings, env.warnings...)
 
 	reuse := newReuser(st, t.Name, checkoutTree(ctx, prep), "", prep.cfg, opts.NoReuse)
+	var agentOut bytes.Buffer
 	p := pipeline.New(prep.dir, pipeline.Options{
 		Push: opts.Push, Deploy: opts.Deploy, Revision: plan.Revision, Reuse: reuse.reuse,
+		Runner: runnerFor(opts, &agentOut), Logger: log.New(io.Discard, "", 0),
 	})
 	plan.Plan = p.Plan(prep.cfg)
+	if d := plan.Plan.Deploy; d != nil && d.Run == "" {
+		// The agent's own answer, read-only, so a deploy it can't take
+		// (too old, unknown project, unreachable) shows before any build.
+		warnings, err := p.CheckAgent(ctx, prep.cfg)
+		plan.Warnings = append(plan.Warnings, warnings...)
+		if err != nil {
+			plan.Problems = append(plan.Problems, "cannot deploy this build: "+err.Error())
+		}
+	}
 	return plan, nil
 }
 

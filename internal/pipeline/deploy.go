@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"j-cicd/internal/agent"
 	"j-cicd/internal/cli"
 	"j-cicd/internal/config"
 	"j-cicd/internal/execx"
@@ -49,6 +50,9 @@ func (p *Pipeline) deployRefs(cfg *config.Config) ([]string, error) {
 	}
 	if cfg.Deploy.SendsArtifacts() {
 		return nil, nil
+	}
+	if err := p.checkAgentSpec(cfg); err != nil {
+		return nil, err
 	}
 	var refs []string
 	for _, img := range cfg.DeployImages() {
@@ -96,6 +100,21 @@ func (p *Pipeline) runDeploy(ctx context.Context, cfg *config.Config, refs []str
 			}
 			req.ComposeFile = &protocol.Payload{Path: composeBundlePath, SHA256: sum, Size: size}
 			local = map[string]string{composeBundlePath: path}
+		}
+		if f := cfg.Deploy.AgentSpec; f != "" {
+			path := filepath.Join(p.projectDir, f)
+			sum, size, err := hashFile(path)
+			if err != nil {
+				return fmt.Errorf("reading deploy.agent_spec: %w", err)
+			}
+			if size == 0 || size > protocol.MaxSpec {
+				return fmt.Errorf("deploy.agent_spec %s is %d bytes; the agent accepts 1 byte to %d KiB", f, size, protocol.MaxSpec>>10)
+			}
+			req.AgentSpec = &protocol.Payload{Path: specBundlePath, SHA256: sum, Size: size}
+			if local == nil {
+				local = map[string]string{}
+			}
+			local[specBundlePath] = path
 		}
 	}
 	return p.request(ctx, cfg, req, func(pl protocol.Payload) (io.ReadCloser, error) {
@@ -204,8 +223,40 @@ func orDash(s string) string {
 	return s
 }
 
-// composeBundlePath is where a deploy's compose file goes in the bundle.
-const composeBundlePath = "compose.yaml"
+// composeBundlePath and specBundlePath are where a deploy's compose file
+// and agent spec go in the bundle.
+const (
+	composeBundlePath = "compose.yaml"
+	specBundlePath    = "agent-spec.yaml"
+)
+
+// checkAgentSpec reads deploy.agent_spec, if set, as the agent will: it
+// must parse and map every deployed image's repository to a service, so a
+// mistake fails the preflight rather than the deploy after the build.
+func (p *Pipeline) checkAgentSpec(cfg *config.Config) error {
+	f := cfg.Deploy.AgentSpec
+	if f == "" {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(p.projectDir, f))
+	if err != nil {
+		return fmt.Errorf("deploy.agent_spec: %w", err)
+	}
+	spec, err := agent.ParseSpec(data)
+	if err != nil {
+		return fmt.Errorf("deploy.agent_spec %s: %w", f, err)
+	}
+	var missing []string
+	for _, img := range cfg.DeployImages() {
+		if !slices.ContainsFunc(spec.Services, func(s agent.Service) bool { return s.Repository == img.Repository }) {
+			missing = append(missing, img.Repository)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("deploy.agent_spec %s has no service for %s", f, strings.Join(missing, ", "))
+	}
+	return nil
+}
 
 // newRequest is a request of op for cfg's deploy, without its payload.
 func (p *Pipeline) newRequest(cfg *config.Config, op protocol.Operation) *protocol.Request {
@@ -259,6 +310,9 @@ func describeRequest(req *protocol.Request) string {
 	}
 	if c := req.ComposeFile; c != nil {
 		parts = append(parts, fmt.Sprintf("+ compose file (%d bytes)", c.Size))
+	}
+	if c := req.AgentSpec; c != nil {
+		parts = append(parts, fmt.Sprintf("+ agent spec (%d bytes)", c.Size))
 	}
 	if len(req.Files) > 0 {
 		parts = append(parts, fmt.Sprintf("+ %d artifact(s) in the bundle", len(req.Files)))

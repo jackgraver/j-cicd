@@ -109,6 +109,14 @@ restarts their systemd unit and checks it; `deploy.local: true` does that
 on this machine, without ssh. `build` builds and hashes artifacts but
 installs nothing. The plan shows which kind a project is and where it goes.
 
+An image project's `deploy.agent_spec` (a file in the repo) carries the
+agent settings that change with the code, `services:` and `pre_swap`, with
+every release, and a rollback restores the ones that went with the release
+it goes back to. Change them there in the same PR as the code, not on the
+VPS. `deploy --plan` asks the agent (read-only) whether it can take the
+release; "doesn't support agent_spec" means upgrade the agent first
+(`j-cicd deploy j-cicd-vps-agent`).
+
 Command deploys (`deploy.run`, e.g. `npx wrangler deploy`) ship through a
 vendor CLI: no agent, no host. After the steps (and any image push) pass,
 the command runs on this machine in the release's clean checkout (in

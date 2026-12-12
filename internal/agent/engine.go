@@ -60,7 +60,7 @@ func (a *Agent) Do(ctx context.Context, req Request) *Result {
 			return refuse(err)
 		}
 	case OpRollback, OpRecover:
-		if len(req.Images) > 0 || len(req.Files) > 0 || req.Compose != nil || req.Artifacts != nil {
+		if len(req.Images) > 0 || len(req.Files) > 0 || req.Compose != nil || req.Spec != nil || req.Artifacts != nil {
 			return refuse(fmt.Errorf("%s takes no releases", req.Operation))
 		}
 	default:
@@ -491,7 +491,7 @@ func (e *engine) preDeploy(ctx context.Context, plan Plan) error {
 	}
 	var names, parts []string
 	for _, c := range plan.Changes {
-		if c.Component == ComposeComponent {
+		if releaseFileComponent(c.Component) {
 			continue
 		}
 		names = append(names, c.Component)

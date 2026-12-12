@@ -60,7 +60,7 @@ func (a *Agent) DeployFiles(ctx context.Context, projectName string, refs []stri
 // .cicd.yaml and this config disagree.
 func (t *filesTarget) Want(req *Request) (Releases, error) {
 	p := t.proj
-	if len(req.Images) > 0 || req.Compose != nil {
+	if len(req.Images) > 0 || req.Compose != nil || req.Spec != nil {
 		return nil, fmt.Errorf("project %q installs files (files: in the agent config), so it is deployed with artifacts, not images", p.Name)
 	}
 	if req.Revision != "" && !tagName.MatchString(req.Revision) {

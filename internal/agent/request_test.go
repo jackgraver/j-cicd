@@ -360,7 +360,7 @@ func TestHello(t *testing.T) {
 	}
 	p := h.Project
 	if h.Protocol != protocol.Version || h.AgentVersion != "v9" || p.Kind != protocol.KindImages || len(p.Components) != 2 ||
-		p.Components[1].Repository != "ghcr.io/o/fe" || p.TimeoutSeconds != 900 || p.WorstCaseSeconds != 1800 || h.OpenJournal != nil {
+		p.Components[1].Repository != "ghcr.io/o/fe" || p.TimeoutSeconds != 900 || p.WorstCaseSeconds != 1860 || h.OpenJournal != nil {
 		t.Errorf("hello = %+v / %+v", h, p)
 	}
 	if h, err := a.Hello("nope", "v9"); err == nil || h.Project != nil || h.Protocol != protocol.Version {
@@ -375,5 +375,29 @@ func TestHello(t *testing.T) {
 	defer untrack()
 	if h, _ := a.Hello("st", "v9"); h.OpenJournal == nil || h.OpenJournal.RequestID != "run-5" || !h.OpenJournal.InProgress {
 		t.Errorf("open journal = %+v", h.OpenJournal)
+	}
+}
+
+func TestServeReceivesTheComposeFileAndAgentSpec(t *testing.T) {
+	cfg, docker := testConfig(t), &fakeDocker{}
+	cfg.Projects[0].Services = nil
+	req, payload := imagesRequest([]string{beV1, feV1}, "services: v1\n")
+	req.AgentSpec = &protocol.Payload{Path: "agent-spec.yaml", SHA256: composeHash(v2Spec), Size: int64(len(v2Spec))}
+	payload["agent-spec.yaml"] = v2Spec
+	res := testAgent(cfg, docker).Serve(context.Background(), bundle(t, req, payload))
+	if res.Outcome != protocol.OutcomeCommitted {
+		t.Fatalf("result = %+v", res)
+	}
+	var spec *protocol.Component
+	for i := range res.Components {
+		if res.Components[i].Name == protocol.AgentSpecComponent {
+			spec = &res.Components[i]
+		}
+	}
+	if spec == nil || spec.To.Ref != "sha256:"+composeHash(v2Spec) {
+		t.Errorf("components = %+v", res.Components)
+	}
+	if ups := docker.composeCalls("up"); len(ups) != 1 || !usesCompose(cfg, ups[0], "services: v1\n") || !strings.Contains(ups[0], "BE_IMAGE=") {
+		t.Errorf("up = %q", ups)
 	}
 }

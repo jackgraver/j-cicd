@@ -127,8 +127,12 @@ Everything that crosses between the binaries is defined once, in
 
 - **Handshake.** A deploying run (and `j-cicd rollback`) first runs
   `j-cicd-agent hello <project>` in its preflight. It answers with its
-  protocol, its version, the project's kind, components and time budgets,
-  and any request in progress. A different protocol fails the run before
+  protocol, its version, its `features` (what it supports beyond the
+  protocol, e.g. `agent_spec`), the project's kind, components and time
+  budgets, and any request in progress. A deploy that uses a feature the
+  agent doesn't list fails the preflight with "upgrade it with `j-cicd
+  deploy j-cicd-vps-agent`"; `deploy --plan` runs the same handshake
+  (read-only), so it shows as a PROBLEM before anything builds. A different protocol fails the run before
   anything is built: `agent on <host> speaks protocol N, this j-cicd speaks
   2: upgrade j-cicd-agent on <host>`. An agent from before the handshake
   has no `hello` and counts as protocol 1. A `deploy.timeout` shorter than
@@ -139,7 +143,8 @@ Everything that crosses between the binaries is defined once, in
   tar bundle on stdin: `manifest.json` first (request id = the run id,
   operation, project, kind, revision, image refs, and every payload entry
   with its sha256 and size), then the compose file (`compose.yaml`, up to
-  1 MiB) or the artifacts (`files/<name>`). The agent refuses a bad
+  1 MiB) and the agent spec (`agent-spec.yaml`, up to 1 MiB), or the
+  artifacts (`files/<name>`). The agent refuses a bad
   manifest before reading any payload and checks every entry against its
   declared hash.
 - **Result.** The agent writes exactly one JSON object to stdout: the
@@ -164,6 +169,44 @@ order, one right after the other:
 If the order goes wrong, the handshake says "upgrade the agent", and a
 hand copy (`scp bin/j-cicd-agent-linux-amd64 st-vps:~/.local/bin/j-cicd-agent`)
 gets things moving again.
+
+## Agent spec: settings that ship with the release
+
+A compose project's `services:` (which repository is which compose service
+and image variable) and `pre_swap` change with the code: a new service, a
+renamed variable, a migration command. Kept only in the host's config they
+have to be edited by hand at the moment of the deploy, and a rollback to an
+older release runs it with the new settings. So a project can ship them
+with each release instead, as `deploy.agent_spec` in `.cicd.yaml`, a file
+in the repo:
+
+```yaml
+# deploy/agent.yaml
+services:
+  - name: backend
+    image_var: BACKEND_IMAGE
+    repository: ghcr.io/jackgraver/st-backend
+pre_swap:
+  service: migrate
+  image_from: backend
+  command: ["/app/migrate", "up"]
+  timeout: 10m
+```
+
+Only those two keys (unknown keys are errors). The host config keeps what
+belongs to the host: `compose_file`, `env_file`, `pre_deploy`, `timeout`,
+`health_timeout`. The agent stores each release's spec under its hash, as
+the `agent-spec` component, like the compose file: a rollback restores the
+spec that went with the release it goes back to. A release deployed
+without a spec (before the switch, or a project that never uses one) runs
+with the host config's `services:`/`pre_swap`, so those can stay in the
+host config as the fallback while older releases are in rollback reach,
+and be removed afterwards; a compose project with no `services:` in its
+config needs a spec in every deploy. A spec that changes, even with the
+same images, brings every deployed service up again, like a new compose
+file. j-cicd parses the spec in its preflight (and `--plan`), so a typo or
+an image with no service fails before the build, and the agent checks it
+again before it changes anything.
 
 ## pre_swap: migrations and the like
 
@@ -537,7 +580,8 @@ puts an older agent in place).
          service: backend             # or an untracked service, with image_from:
          command: ["/app/migrate", "up"]
          timeout: 10m
-       services:
+       services:                      # optional with deploy.agent_spec (see "Agent spec");
+                                      # then these apply only to releases without a spec
          - name: backend              # compose service name
            image_var: BACKEND_IMAGE   # variable the compose file interpolates
            repository: ghcr.io/jackgraver/st-backend
@@ -563,6 +607,8 @@ puts an older agent in place).
      project: simple-track           # optional; defaults to name:
      images: [backend, frontend]     # optional; defaults to every images: entry
      timeout: 10m                    # optional; defaults to the top-level timeout
+     compose_file: docker-compose.vps.yml  # optional; sent with each release
+     agent_spec: deploy/agent.yaml   # optional; services: and pre_swap, sent with each release
    ```
 
 Leave `tags:` out of deployed images (the default tags include the

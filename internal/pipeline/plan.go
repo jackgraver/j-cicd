@@ -142,6 +142,8 @@ type PlanDeploy struct {
 	Artifacts []string `json:"artifacts,omitempty"`
 	// Compose is the compose file sent along, if any.
 	Compose string `json:"compose_file,omitempty"`
+	// AgentSpec is the agent spec sent along, if any.
+	AgentSpec string `json:"agent_spec,omitempty"`
 	// Run, Dir and Rollback are a command deploy's (Host is then
 	// "command").
 	Run      string `json:"run,omitempty"`
@@ -189,7 +191,7 @@ func (p *Pipeline) Plan(cfg *config.Config) Plan {
 		}
 		plan.Deploy = &PlanDeploy{Verify: verify,
 			Host: cfg.Deploy.Target(), Project: cfg.Deploy.Project, Command: strings.TrimSpace(cfg.Deploy.Command),
-			Images: refs, Artifacts: arts, Compose: cfg.Deploy.ComposeFile,
+			Images: refs, Artifacts: arts, Compose: cfg.Deploy.ComposeFile, AgentSpec: cfg.Deploy.AgentSpec,
 		}
 	}
 	return plan

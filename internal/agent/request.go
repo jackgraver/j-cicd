@@ -71,8 +71,8 @@ func (a *Agent) serve(ctx context.Context, req *protocol.Request, b *protocol.Bu
 			for _, r := range refs {
 				er.Images = append(er.Images, r.String())
 			}
-			if er.Compose, err = readCompose(req, b); err != nil {
-				return protocol.Refused(req, fmt.Errorf("receiving the compose file: %w", err))
+			if er.Compose, er.Spec, err = readReleaseFiles(req, b); err != nil {
+				return protocol.Refused(req, err)
 			}
 		}
 	}
@@ -170,7 +170,7 @@ func releaseOf(component string, r *Release) *protocol.Release {
 		return nil
 	}
 	ref := r.Ref
-	if component != ComposeComponent && strings.HasPrefix(ref, "sha256:") {
+	if !releaseFileComponent(component) && strings.HasPrefix(ref, "sha256:") {
 		ref = component + "@" + ref
 	}
 	return &protocol.Release{Ref: ref, Tag: r.Tag, Since: r.Since, Origin: r.Origin}
@@ -183,30 +183,39 @@ func projectKind(p *Project) protocol.Kind {
 	return protocol.KindImages
 }
 
-// readCompose reads the compose file a request declares, if any. It is
-// the only entry an images bundle carries.
-func readCompose(req *protocol.Request, b *protocol.BundleReader) ([]byte, error) {
-	if req.ComposeFile == nil {
-		if _, _, err := b.Next(); !errors.Is(err, io.EOF) {
-			return nil, unexpectedEntry(err)
+// readReleaseFiles reads the compose file and agent spec a request
+// declares, if any, in bundle order; nothing may follow them.
+func readReleaseFiles(req *protocol.Request, b *protocol.BundleReader) (compose, spec []byte, err error) {
+	read := func(pl *protocol.Payload, max int64, what string) ([]byte, error) {
+		if pl == nil {
+			return nil, nil
 		}
-		return nil, nil
+		p, r, err := b.Next()
+		if errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("receiving the %s: %s was declared but not sent", what, pl.Path)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("receiving the %s: %w", what, err)
+		}
+		if p.Path != pl.Path {
+			return nil, fmt.Errorf("receiving the %s: the bundle sends %s where %s was expected", what, p.Path, pl.Path)
+		}
+		data, err := protocol.ReadAll(r, max)
+		if err != nil {
+			return nil, fmt.Errorf("receiving the %s: %s: %w", what, p.Path, err)
+		}
+		return data, nil
 	}
-	p, r, err := b.Next()
-	if errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%s was declared but not sent", req.ComposeFile.Path)
+	if compose, err = read(req.ComposeFile, protocol.MaxCompose, "compose file"); err != nil {
+		return nil, nil, err
 	}
-	if err != nil {
-		return nil, err
-	}
-	data, err := protocol.ReadAll(r, protocol.MaxCompose)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", p.Path, err)
+	if spec, err = read(req.AgentSpec, protocol.MaxSpec, "agent spec"); err != nil {
+		return nil, nil, err
 	}
 	if _, _, err := b.Next(); !errors.Is(err, io.EOF) {
-		return nil, unexpectedEntry(err)
+		return nil, nil, unexpectedEntry(err)
 	}
-	return data, nil
+	return compose, spec, nil
 }
 
 func unexpectedEntry(err error) error {
@@ -314,11 +323,12 @@ func (a *Agent) Cancel(project, id string) (bool, error) {
 // preflight rather than after the build. project nil (an unknown name)
 // is answered with no project, and the error.
 func (a *Agent) Hello(project, version string) (*protocol.Hello, error) {
-	h := &protocol.Hello{Protocol: protocol.Version, AgentVersion: version}
+	h := &protocol.Hello{Protocol: protocol.Version, AgentVersion: version, Features: Features}
 	proj, err := a.cfg.Project(project)
 	if err != nil {
 		return h, err
 	}
+	proj = a.committedProject(proj)
 	hp := &protocol.HelloProject{
 		Name: proj.Name, Kind: projectKind(proj), Components: []protocol.HelloComponent{},
 		TimeoutSeconds:       proj.timeout().Seconds(),
@@ -333,7 +343,8 @@ func (a *Agent) Hello(project, version string) (*protocol.Hello, error) {
 	// A deploy's budget, then a fresh one for its rollback, plus the
 	// grace a timed-out pre_swap gets to stop.
 	worst := 2 * proj.timeout()
-	if proj.PreSwap != nil {
+	if !proj.IsFiles() {
+		// Any release may bring a pre_swap with its spec.
 		worst += preSwapStopGrace + 30*time.Second
 	}
 	hp.WorstCaseSeconds = worst.Seconds()

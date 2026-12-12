@@ -65,7 +65,8 @@ type Journal struct {
 
 // Component is one component's part in an operation.
 type Component struct {
-	// Name is the compose service, the file, or ComposeFileComponent.
+	// Name is the compose service, the file, ComposeFileComponent or
+	// AgentSpecComponent.
 	Name string `json:"name"`
 	// Changed reports whether the operation tried to change it (it was
 	// in the plan), whatever the outcome.
@@ -81,6 +82,9 @@ type Component struct {
 
 // ComposeFileComponent is the component name of a project's compose file.
 const ComposeFileComponent = "compose-file"
+
+// AgentSpecComponent is the component name of a project's agent spec.
+const AgentSpecComponent = "agent-spec"
 
 // Duration sets DurationSeconds from d, to a tenth of a second.
 func (r *Result) Duration(d time.Duration) {
@@ -121,9 +125,12 @@ func ParseResult(stdout []byte) (*Result, error) {
 // speaks and the agent's view of the project, for the build host's
 // preflight.
 type Hello struct {
-	Protocol     int           `json:"protocol"`
-	AgentVersion string        `json:"agent_version"`
-	Project      *HelloProject `json:"project,omitempty"`
+	Protocol     int    `json:"protocol"`
+	AgentVersion string `json:"agent_version"`
+	// Features are what the agent supports beyond the protocol (e.g.
+	// "agent_spec"); an agent from before features reports none.
+	Features []string      `json:"features,omitempty"`
+	Project  *HelloProject `json:"project,omitempty"`
 	// OpenJournal is an operation in progress or interrupted.
 	OpenJournal *Journal `json:"open_journal"`
 }
