@@ -322,10 +322,12 @@ back on its previous release, and health-checks it: images or files, never
 the database. It never happens by itself after a successful deploy, and
 running it again undoes it. `j-cicd rollback <name> --plan` asks the deploy
 host's agent, read-only, what is deployed (CURRENT) and what a rollback
-would put back (PREVIOUS).
+would put back (PREVIOUS). With `branch:`, rollback uses the config
+committed on the release branch, not the project dir's copy.
 
 For a command deploy, rollback runs the config's `deploy.rollback` command
-(in the project dir as it is on disk) and does only what that command
+(in a clean checkout of the release branch, so it must install what it
+needs, e.g. `npm ci && npx wrangler rollback`) and does only what that command
 does; running it again is an undo only if the command is one. Without
 `deploy.rollback` it refuses: redeploy an earlier commit with
 `j-cicd deploy <name> --commit <rev>` instead. `--plan` shows the command

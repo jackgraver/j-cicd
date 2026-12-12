@@ -3,6 +3,8 @@ package manager
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -80,7 +82,7 @@ func TestRollbackWaitsForNoRun(t *testing.T) {
 func TestPlanRollbackAsksTheAgentForItsStatus(t *testing.T) {
 	st, target := setup(t, deployConfig)
 	r := &recordingRunner{}
-	plan, err := PlanRollback(context.Background(), target, Options{Runner: r})
+	plan, err := PlanRollback(context.Background(), st, target, Options{Runner: r})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,13 +99,13 @@ func TestPlanRollbackAsksTheAgentForItsStatus(t *testing.T) {
 }
 
 func TestPlanRollbackProblems(t *testing.T) {
-	_, target := setup(t, twoSteps)
-	plan, err := PlanRollback(context.Background(), target, Options{Runner: &recordingRunner{}})
+	st, target := setup(t, twoSteps)
+	plan, err := PlanRollback(context.Background(), st, target, Options{Runner: &recordingRunner{}})
 	if err != nil || len(plan.Problems) != 1 || !strings.Contains(plan.Problems[0], "no deploy: section") {
 		t.Errorf("without deploy: plan %+v, err %v", plan, err)
 	}
-	_, target = setup(t, deployConfig)
-	plan, err = PlanRollback(context.Background(), target, Options{Runner: &fakeRunner{failOn: "status"}})
+	st, target = setup(t, deployConfig)
+	plan, err = PlanRollback(context.Background(), st, target, Options{Runner: &fakeRunner{failOn: "status"}})
 	if err != nil || len(plan.Problems) != 1 || !strings.Contains(plan.Describe(), "PROBLEM: asking the agent on deploy@vps") {
 		t.Errorf("unreachable host: plan %+v, err %v", plan, err)
 	}
@@ -123,7 +125,7 @@ func TestCommandRollbackRunsInTheProjectDir(t *testing.T) {
 		t.Errorf("recorded run = %+v", got)
 	}
 
-	plan, err := PlanRollback(context.Background(), target, Options{Runner: r})
+	plan, err := PlanRollback(context.Background(), st, target, Options{Runner: r})
 	if err != nil || plan.Host != "command" || plan.Command != "make rollback" || len(plan.Problems) != 0 || len(r.calls) != 1 {
 		t.Errorf("plan = %+v, err %v, calls %+v", plan, err, r.calls)
 	}
@@ -134,8 +136,37 @@ func TestCommandRollbackWithoutRollbackCommand(t *testing.T) {
 	if _, err := Rollback(context.Background(), st, target, Options{Runner: &recordingRunner{}}); err == nil || !strings.Contains(err.Error(), "no rollback: command") {
 		t.Errorf("err = %v", err)
 	}
-	plan, _ := PlanRollback(context.Background(), target, Options{Runner: &recordingRunner{}})
+	plan, _ := PlanRollback(context.Background(), st, target, Options{Runner: &recordingRunner{}})
 	if len(plan.Problems) != 1 || !strings.Contains(plan.Describe(), "PROBLEM: \"app\"'s deploy has no rollback: command") {
 		t.Errorf("plan:\n%s", plan.Describe())
+	}
+}
+
+// With branch:, rollback uses the config committed on the release branch
+// and runs a command deploy's rollback: in a checkout of it, whatever the
+// project dir holds (here: a stale config with no deploy: at all).
+func TestCommandRollbackRunsInTheReleaseCheckout(t *testing.T) {
+	st, target, _ := releaseRepo(t)
+	gitT(t, target.Dir, "checkout", "-q", "main")
+	write(t, filepath.Join(target.Dir, ".cicd.yaml"), "name: app\nbranch: main\nsteps: [{run: \"true\"}]\ndeploy:\n  run: \"true\"\n  dir: worker\n  rollback: echo reverted from $(basename $(dirname $PWD))/$(basename $PWD) for $J_CICD_PROJECT\n")
+	write(t, filepath.Join(target.Dir, "worker", "keep"), "")
+	gitT(t, target.Dir, "add", ".")
+	gitT(t, target.Dir, "commit", "-q", "-m", "command deploy")
+	gitT(t, target.Dir, "checkout", "-q", "--detach")
+	write(t, filepath.Join(target.Dir, ".cicd.yaml"), "name: app\nbranch: main\nsteps: [{run: \"true\"}]\n")
+	if err := os.RemoveAll(filepath.Join(target.Dir, "worker")); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := PlanRollback(context.Background(), st, target, Options{})
+	if err != nil || plan.Host != "command" || !strings.HasPrefix(plan.Command, "echo reverted") || len(plan.Problems) != 0 {
+		t.Fatalf("plan = %+v, err %v", plan, err)
+	}
+	var echo strings.Builder
+	if _, err := Rollback(context.Background(), st, target, Options{Echo: &echo}); err != nil {
+		t.Fatalf("%v\n%s", err, echo.String())
+	}
+	if !strings.Contains(echo.String(), "reverted from app/worker for app\n") {
+		t.Errorf("output:\n%s", echo.String())
 	}
 }
