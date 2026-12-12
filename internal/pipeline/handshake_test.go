@@ -67,8 +67,8 @@ func TestHandshakeBudgetsAndWarnings(t *testing.T) {
 	h.OpenJournal = &protocol.Journal{RequestID: "old-run", Phase: protocol.PhaseApplying}
 	runner.agent.Hello = h
 	cfg := deployConfig(t, &config.Deploy{Host: "vps", Timeout: &config.Duration{Duration: 5 * time.Minute}})
-	var progress strings.Builder
-	p := New("/proj", Options{Push: true, Deploy: true, Revision: rev, Runner: runner, Logger: log.New(io.Discard, "", 0), Progress: &progress})
+	var progress, logged strings.Builder
+	p := New("/proj", Options{Push: true, Deploy: true, Revision: rev, Runner: runner, Logger: log.New(&logged, "", 0), Progress: &progress})
 	if _, err := p.Run(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -76,9 +76,12 @@ func TestHandshakeBudgetsAndWarnings(t *testing.T) {
 		t.Errorf("wait %s, grace %s", p.agentWait, p.agentGrace)
 	}
 	out := progress.String()
-	if !strings.Contains(out, "warning: deploy.timeout (5m0s) is shorter than the agent's worst case") ||
+	if strings.Contains(out, "deploy.timeout") ||
 		!strings.Contains(out, "was interrupted at applying; this deploy will first roll it back") {
 		t.Errorf("progress:\n%s", out)
+	}
+	if !strings.Contains(logged.String(), "waiting up to 31m0s for the agent") {
+		t.Errorf("log:\n%s", logged.String())
 	}
 }
 
