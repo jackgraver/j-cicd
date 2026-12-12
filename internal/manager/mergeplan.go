@@ -109,7 +109,7 @@ func (p *MergePlan) Describe() string {
 		fmt.Fprintf(&b, "  %s\n", line)
 	}
 	if len(p.Problems) == 0 {
-		fmt.Fprintf(&b, "  then:    if they pass and %s hasn't moved, GitHub merges it (%s, pinned to head %s)\n", p.Base, p.Method, short(p.Head))
+		fmt.Fprintf(&b, "  then:    if they pass and %s hasn't moved (else tested once more on it), GitHub merges it (%s, pinned to head %s)\n", p.Base, p.Method, short(p.Head))
 		if p.Deploy {
 			fmt.Fprintf(&b, "  deploy:  then j-cicd deploy %s, pinned to the merge commit\n", p.Project)
 		}

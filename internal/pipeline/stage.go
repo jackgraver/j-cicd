@@ -179,6 +179,15 @@ func (t *StageTracker) Current() string {
 	return t.stages[t.seq].Name
 }
 
+// ClearFailure forgets that a stage failed, for a run that retries after
+// it: the next stage to fail is the run's failure (StageEnd.First), not
+// the one retried past. The failed stage keeps its status.
+func (t *StageTracker) ClearFailure() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.failed = false
+}
+
 // End ends the running sequential stage, if there is one: failed if err is
 // non-nil (with the exit code and timeout a *StageError carries), else
 // passed. Concurrent stages that ended while it ran reach OnEnd now.

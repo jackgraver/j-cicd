@@ -190,26 +190,80 @@ func TestMergeConflictFailsTrial(t *testing.T) {
 	}
 }
 
-// If main moves while the steps run, what passed isn't what would merge.
-func TestMergeRefusesWhenBaseMovedDuringTest(t *testing.T) {
+// If main moves while the steps run, what passed isn't what would merge:
+// the PR is tested again on the new main, and merged if that passes.
+func TestMergeRetriesWhenBaseMovedDuringTest(t *testing.T) {
 	st, target, origin, _ := remoteRepo(t)
 	gh := &fakeGitHub{pr: openPR(t, origin, 5, nil)}
-	moved := false
-	rr := &prRunner{before: func() {
-		if !moved {
-			moved = true
-			mergeOnOrigin(t, origin)
+	rr := &prRunner{}
+	rr.before = func() {
+		if len(rr.calls) == 0 {
+			pushToMain(t, origin, "landed.txt")
 		}
-	}}
+	}
+
+	run, err := Merge(context.Background(), st, target, 5, github.MethodMerge, Options{Runner: rr, GitHub: gh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rr.calls) != 2 || strings.Contains(strings.Join(rr.calls[0].files, " "), "landed.txt") ||
+		!strings.Contains(strings.Join(rr.calls[1].files, " "), "landed.txt") {
+		t.Errorf("steps ran %+v, want once without landed.txt and once on the main that has it", rr.calls)
+	}
+	if len(gh.merges) != 1 || !run.PR.Merged {
+		t.Errorf("merges = %v, run.PR = %+v", gh.merges, run.PR)
+	}
+	if now := gitT(t, origin, "rev-parse", "main"); run.PR.BaseCommit != now {
+		t.Errorf("base_commit = %s, want the main it was retested on, %s", run.PR.BaseCommit, now)
+	}
+	want := "merge trial:ok, step test:ok, merge github:failed, merge trial:ok, step test:ok, merge github:ok"
+	if got := stageList(run); got != want {
+		t.Errorf("stages = %s, want %s", got, want)
+	}
+	if run.Status != store.StatusSuccess || run.Failure != nil {
+		t.Errorf("run = %s failure %+v", run.Status, run.Failure)
+	}
+}
+
+// A base that keeps moving is retried only so often.
+func TestMergeGivesUpWhenBaseKeepsMoving(t *testing.T) {
+	st, target, origin, _ := remoteRepo(t)
+	gh := &fakeGitHub{pr: openPR(t, origin, 5, nil)}
+	rr := &prRunner{}
+	rr.before = func() { pushToMain(t, origin, "landed"+strconv.Itoa(len(rr.calls))+".txt") }
 
 	run, err := Merge(context.Background(), st, target, 5, github.MethodMerge, Options{Runner: rr, GitHub: gh})
 	if err == nil || !strings.Contains(err.Error(), "moved") {
 		t.Fatalf("err = %v, want base moved", err)
 	}
-	if len(gh.merges) != 0 {
-		t.Errorf("merged anyway: %v", gh.merges)
+	if len(rr.calls) != 1+maxBaseRetries || len(gh.merges) != 0 {
+		t.Errorf("ran steps %d times / merged %v", len(rr.calls), gh.merges)
 	}
 	if run.Failure == nil || run.Failure.Kind != pipeline.KindMerge || run.Failure.Stage != "github" {
+		t.Errorf("failure = %+v", run.Failure)
+	}
+}
+
+// The new base conflicting with the PR fails the retried trial, as a
+// conflict at the start would, and its tail shows the conflict.
+func TestMergeRetryConflictFailsTrial(t *testing.T) {
+	st, target, origin, _ := remoteRepo(t)
+	gh := &fakeGitHub{pr: openPR(t, origin, 5, map[string]string{"merged.txt": "the PR's version\n"})}
+	rr := &prRunner{}
+	rr.before = func() {
+		if len(rr.calls) == 0 {
+			mergeOnOrigin(t, origin) // writes merged.txt differently on main
+		}
+	}
+
+	run, err := Merge(context.Background(), st, target, 5, github.MethodMerge, Options{Runner: rr, GitHub: gh})
+	if err == nil || !strings.Contains(err.Error(), "doesn't merge cleanly") {
+		t.Fatalf("err = %v, want a conflict", err)
+	}
+	if len(rr.calls) != 1 || len(gh.merges) != 0 {
+		t.Errorf("ran %v / merged %v", rr.calls, gh.merges)
+	}
+	if run.Failure == nil || run.Failure.Stage != "trial" || !strings.Contains(strings.Join(run.Failure.Tail, "\n"), "CONFLICT") {
 		t.Errorf("failure = %+v", run.Failure)
 	}
 }

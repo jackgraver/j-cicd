@@ -196,8 +196,11 @@ every merge. It:
 3. runs the merged config's `steps:` in the merged tree, like `check` (no
    `steps:` fails the trial: there would be nothing to test);
 4. if they pass and the base branch hasn't moved, has GitHub merge the PR,
-   pinned to the tested head commit (stage `merge github`). A push to the PR
-   or the base meanwhile fails this stage with nothing merged: run it again.
+   pinned to the tested head commit (stage `merge github`). If the base
+   moved (another merge landed meanwhile), that `merge github` stage fails
+   and the trial and steps run once more on the new base, merging if they
+   pass; a conflict with it fails the trial. A base that moves again, or a
+   push to the PR, fails with nothing merged: run it again.
 
 `merge --plan` shows the PR, its head, the base commit, whether it merges
 cleanly and the steps that would run. `--method merge|squash|rebase` picks
