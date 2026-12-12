@@ -161,7 +161,7 @@ func Rollback(ctx context.Context, st *store.Store, t Target, opts Options) (sto
 		if err != nil {
 			return &ConfigError{Err: err}
 		}
-		p := pipeline.New(dir, pipeline.Options{RequestID: env.run.ID, Runner: runnerFor(opts, env.out), Logger: env.log, Progress: env.stages, Stages: env.tracker, Detail: env.detail})
+		p := pipeline.New(dir, pipeline.Options{RequestID: env.run.ID, Runner: runnerFor(opts, env.out, stepEnv(cfg.Name, "")...), Logger: env.log, Progress: env.stages, Stages: env.tracker, Detail: env.detail})
 		err = p.Rollback(ctx, cfg)
 		recordAgent(env.run, p.AgentResult(), err, cfg.Deploy)
 		if err != nil {
@@ -208,13 +208,15 @@ func runnerFor(opts Options, out io.Writer, env ...string) execx.CommandRunner {
 	return execx.ExecRunner{Stdout: out, Stderr: out, Env: env}
 }
 
-// stepEnv is what every step and docker command gets on top of j-cicd's
-// own environment: J_CICD_REVISION, the revision the images are tagged
-// with, so a step can stamp it into what it builds (a version.json that a
-// deploy.verify check then looks for).
-func stepEnv(revision string) []string {
-	if revision == "" {
-		return nil
+// stepEnv is what every step, docker command and deploy command gets on
+// top of j-cicd's own environment: J_CICD_PROJECT, the config's name:,
+// and J_CICD_REVISION, the revision the images are tagged with, so a step
+// can stamp it into what it builds (a version.json that a deploy.verify
+// check then looks for).
+func stepEnv(project, revision string) []string {
+	env := []string{"J_CICD_PROJECT=" + project}
+	if revision != "" {
+		env = append(env, "J_CICD_REVISION="+revision)
 	}
-	return []string{"J_CICD_REVISION=" + revision}
+	return env
 }

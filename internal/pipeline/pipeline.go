@@ -176,8 +176,10 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 			return stageErr(KindPreflight, KindPreflight, err, "cannot deploy this build: %v", err)
 		}
 		deployRefs = refs
-		if err := p.handshake(ctx, cfg); err != nil {
-			return stageErr(KindPreflight, KindPreflight, err, "cannot deploy this build: %v", err)
+		if !cfg.Deploy.IsCommand() {
+			if err := p.handshake(ctx, cfg); err != nil {
+				return stageErr(KindPreflight, KindPreflight, err, "cannot deploy this build: %v", err)
+			}
 		}
 	}
 
@@ -215,6 +217,16 @@ func (p *Pipeline) run(ctx context.Context, cfg *config.Config) error {
 	case cfg.Deploy == nil:
 	case !p.opts.Push || !p.opts.Deploy:
 		p.opts.Logger.Printf("skipping deploy (build: use deploy to deploy)")
+	case cfg.Deploy.IsCommand():
+		p.stage(KindDeploy, config.CommandTarget)
+		p.say("deploying with %s", cfg.Deploy.Run)
+		if err := p.runCommandDeploy(ctx, cfg); err != nil {
+			return stageErr(KindDeploy, config.CommandTarget, err, "deploy command failed: %v (it isn't rolled back automatically)", err)
+		}
+		p.res.Deployed = true
+		if err := p.verify(ctx, cfg); err != nil {
+			return stageErr(KindVerify, p.currentStage(), err, "deployed, but %v (revert it with: j-cicd rollback %s)", err, cfg.Name)
+		}
 	default:
 		target := cfg.Deploy.Target()
 		p.stage(KindDeploy, target)

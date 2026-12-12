@@ -87,7 +87,12 @@ func (p *Plan) Describe() string {
 	for _, a := range p.Artifacts {
 		fmt.Fprintf(&b, "  artifact: %s <- %s (must exist after the steps)\n", a.Name, a.Path)
 	}
-	if d := p.Deploy; d != nil {
+	if d := p.Deploy; d != nil && d.Run != "" {
+		fmt.Fprintf(&b, "  deploy:  command %q in %s (no agent; not rolled back automatically)\n", d.Run, orDot(d.Dir))
+		if d.Rollback != "" {
+			fmt.Fprintf(&b, "  rollback: %q (j-cicd rollback %s)\n", d.Rollback, p.Project)
+		}
+	} else if d != nil {
 		via := "ssh " + d.Host
 		if d.Host == config.LocalTarget {
 			via = "locally:"
@@ -133,7 +138,9 @@ func (p *Plan) Summary() string {
 	case p.Branch != "":
 		fmt.Fprintf(&b, " (local branch %s)", p.Branch)
 	}
-	if d := p.Deploy; d != nil {
+	if d := p.Deploy; d != nil && d.Run != "" {
+		fmt.Fprintf(&b, ": command %q in %s", d.Run, orDot(d.Dir))
+	} else if d != nil {
 		what := strings.Join(d.Images, ", ")
 		if len(d.Artifacts) > 0 {
 			what = strings.Join(d.Artifacts, ", ")
@@ -204,4 +211,11 @@ func MakePlan(ctx context.Context, st *store.Store, t Target, opts Options) (*Pl
 	})
 	plan.Plan = p.Plan(prep.cfg)
 	return plan, nil
+}
+
+func orDot(dir string) string {
+	if dir == "" {
+		return "."
+	}
+	return dir
 }

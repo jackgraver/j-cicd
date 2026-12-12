@@ -158,7 +158,7 @@ func execute(ctx context.Context, prep *prepared, opts Options, env *runEnv) err
 		Revision:  revision,
 		RequestID: env.run.ID,
 		StepsOnly: opts.StepsOnly,
-		Runner:    runnerFor(opts, env.out, stepEnv(revision)...),
+		Runner:    runnerFor(opts, env.out, stepEnv(cfg.Name, revision)...),
 		Logger:    env.log,
 		Progress:  env.stages,
 		Stages:    env.tracker,

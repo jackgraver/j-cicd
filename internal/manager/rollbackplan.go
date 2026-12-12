@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"j-cicd/internal/config"
@@ -17,6 +18,9 @@ type RollbackPlan struct {
 	Project string `json:"project"`
 	// Host is the deploy target (an ssh destination, or "local").
 	Host string `json:"host,omitempty"`
+	// Command is a command deploy's rollback: command, run in Dir.
+	Command string `json:"command,omitempty"`
+	Dir     string `json:"dir,omitempty"`
 	// Status is `j-cicd-agent status <project>` as the agent printed it.
 	Status   string   `json:"agent_status,omitempty"`
 	Problems []string `json:"problems,omitempty"`
@@ -40,6 +44,13 @@ func PlanRollback(ctx context.Context, t Target, opts Options) (*RollbackPlan, e
 		return plan, nil
 	}
 	plan.Host = cfg.Deploy.Target()
+	if d := cfg.Deploy; d.IsCommand() {
+		if d.Rollback == "" {
+			plan.Problems = append(plan.Problems, fmt.Sprintf("%q's deploy has no rollback: command; set deploy.rollback, or redeploy an earlier commit with j-cicd deploy %s --commit <rev>", cfg.Name, cfg.Name))
+		}
+		plan.Command, plan.Dir = d.Rollback, filepath.ToSlash(d.Dir)
+		return plan, nil
+	}
 	var stderr bytes.Buffer
 	p := pipeline.New(t.Dir, pipeline.Options{Runner: runnerFor(opts, &stderr)})
 	plan.Status, err = p.AgentStatus(ctx, cfg)
@@ -59,6 +70,9 @@ func (p *RollbackPlan) Describe() string {
 	fmt.Fprintf(&b, "rollback plan for %q (nothing was changed)\n", p.Project)
 	if p.Host != "" {
 		fmt.Fprintf(&b, "  host:    %s\n", p.Host)
+	}
+	if p.Command != "" {
+		fmt.Fprintf(&b, "  command: %s (in %s of the project dir as it is on disk; running it again undoes it only if the command does)\n", p.Command, orDot(p.Dir))
 	}
 	if s := strings.TrimRight(p.Status, "\n"); s != "" {
 		b.WriteString("  agent status (a rollback puts each service the last deploy changed back on PREVIOUS):\n")

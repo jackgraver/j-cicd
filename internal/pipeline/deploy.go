@@ -39,6 +39,9 @@ func (p *Pipeline) deployRefs(cfg *config.Config) ([]string, error) {
 	if strings.HasSuffix(p.opts.Revision, "-dirty") {
 		return nil, fmt.Errorf("the tree has uncommitted changes (revision %s); a deploy ships a committed release", p.opts.Revision)
 	}
+	if cfg.Deploy.IsCommand() {
+		return nil, nil
+	}
 	if f := cfg.Deploy.ComposeFile; f != "" {
 		if _, err := os.Stat(filepath.Join(p.projectDir, f)); err != nil {
 			return nil, fmt.Errorf("deploy.compose_file: %w", err)
@@ -98,6 +101,15 @@ func (p *Pipeline) runDeploy(ctx context.Context, cfg *config.Config, refs []str
 	return p.request(ctx, cfg, req, func(pl protocol.Payload) (io.ReadCloser, error) {
 		return os.Open(local[pl.Path])
 	})
+}
+
+// runCommandDeploy runs a command deploy's run: in the release checkout,
+// with the steps' environment. No agent is involved: what the command
+// does is all there is, so a failure is not rolled back.
+func (p *Pipeline) runCommandDeploy(ctx context.Context, cfg *config.Config) error {
+	d := cfg.Deploy
+	p.opts.Logger.Printf("[deploy] %s", d.Run)
+	return p.exec(ctx, cfg.DeployTimeout(DefaultTimeout), filepath.Join(p.projectDir, d.Dir), "sh", "-c", d.Run)
 }
 
 // notSent is a request that never reached the agent.
@@ -325,6 +337,9 @@ func (p *Pipeline) rollback(ctx context.Context, cfg *config.Config) error {
 	}
 	target := cfg.Deploy.Target()
 	p.stage(KindRollback, target)
+	if cfg.Deploy.IsCommand() {
+		return p.commandRollback(ctx, cfg)
+	}
 	p.say("rolling back on %s", target)
 	if err := p.handshake(ctx, cfg); err != nil {
 		return stageErr(KindRollback, target, err, "rollback on %s failed: %v", target, err)
@@ -339,6 +354,23 @@ func (p *Pipeline) rollback(ctx context.Context, cfg *config.Config) error {
 	}
 	if err := p.request(ctx, cfg, req, nil); err != nil {
 		return stageErr(KindRollback, target, err, "rollback on %s failed: %v", target, err)
+	}
+	return nil
+}
+
+// commandRollback runs a command deploy's rollback: command, in the
+// project dir as it is on disk. Unlike the agent's rollback, running it
+// again undoes it only if the command itself works that way.
+func (p *Pipeline) commandRollback(ctx context.Context, cfg *config.Config) error {
+	d := cfg.Deploy
+	if d.Rollback == "" {
+		err := fmt.Errorf("%q's deploy has no rollback: command; set deploy.rollback, or redeploy an earlier commit with j-cicd deploy %s --commit <rev>", cfg.Name, cfg.Name)
+		return stageErr(KindRollback, config.CommandTarget, err, "%v", err)
+	}
+	p.say("rolling back with %s", d.Rollback)
+	p.opts.Logger.Printf("[rollback] %s (running it again is an undo only if this command is one)", d.Rollback)
+	if err := p.exec(ctx, cfg.DeployTimeout(DefaultTimeout), filepath.Join(p.projectDir, d.Dir), "sh", "-c", d.Rollback); err != nil {
+		return stageErr(KindRollback, config.CommandTarget, err, "rollback command failed: %v", err)
 	}
 	return nil
 }

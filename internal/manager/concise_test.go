@@ -312,3 +312,27 @@ func TestPlanJSONShape(t *testing.T) {
 		t.Errorf("deploy = %v", deploy)
 	}
 }
+
+// A command deploy runs for real in the release's checkout, with the
+// project and revision in its environment, and is recorded as deployed.
+func TestCommandDeployRunsInTheReleaseCheckout(t *testing.T) {
+	st, target, _ := releaseRepo(t)
+	write(t, filepath.Join(target.Dir, ".cicd.yaml"), "name: app\nbranch: main\nsteps:\n  - name: test\n    run: \"true\"\ndeploy:\n  run: echo shipped-$J_CICD_PROJECT-$J_CICD_REVISION from $(basename $(dirname $PWD))/$(basename $PWD)\n  dir: sub\n")
+	write(t, filepath.Join(target.Dir, "sub", "keep"), "")
+	gitT(t, target.Dir, "checkout", "-q", "main")
+	gitT(t, target.Dir, "add", ".")
+	gitT(t, target.Dir, "commit", "-q", "-m", "command deploy")
+	mainRev := gitT(t, target.Dir, "rev-parse", "--short=12", "main")
+
+	var echo strings.Builder
+	run, err := Run(context.Background(), st, target, Options{Push: true, Deploy: true, Echo: &echo})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, echo.String())
+	}
+	if !strings.Contains(echo.String(), "shipped-app-"+mainRev+" from app/sub\n") {
+		t.Errorf("want the command run in the snapshot's sub dir with the step env; output:\n%s", echo.String())
+	}
+	if got, _ := st.GetRun(run.ID); !got.Deployed || got.DeployHost != "command" || got.Agent != nil {
+		t.Errorf("recorded run = %+v", got)
+	}
+}

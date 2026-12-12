@@ -142,6 +142,11 @@ type PlanDeploy struct {
 	Artifacts []string `json:"artifacts,omitempty"`
 	// Compose is the compose file sent along, if any.
 	Compose string `json:"compose_file,omitempty"`
+	// Run, Dir and Rollback are a command deploy's (Host is then
+	// "command").
+	Run      string `json:"run,omitempty"`
+	Dir      string `json:"dir,omitempty"`
+	Rollback string `json:"rollback,omitempty"`
 	// Verify are the URLs checked after the deploy.
 	Verify []string `json:"verify,omitempty"`
 }
@@ -177,6 +182,10 @@ func (p *Pipeline) Plan(cfg *config.Config) Plan {
 		var arts []string
 		for _, a := range cfg.DeployArtifacts() {
 			arts = append(arts, a.Name+"="+filepath.ToSlash(a.Path))
+		}
+		if d := cfg.Deploy; d.IsCommand() {
+			plan.Deploy = &PlanDeploy{Verify: verify, Host: d.Target(), Run: d.Run, Dir: filepath.ToSlash(d.Dir), Rollback: d.Rollback}
+			break
 		}
 		plan.Deploy = &PlanDeploy{Verify: verify,
 			Host: cfg.Deploy.Target(), Project: cfg.Deploy.Project, Command: strings.TrimSpace(cfg.Deploy.Command),
