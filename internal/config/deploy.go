@@ -26,7 +26,21 @@ const DefaultAgentCommand = "j-cicd-agent"
 // health-checks them the same way. With Local, the agent on this machine
 // is run directly instead of over ssh — e.g. to install a CLI into
 // ~/.local/bin with the same atomic swap and rollback.
+//
+// A project shipped by a vendor CLI (wrangler deploy, fly deploy) sets Run
+// instead: a command deploy, run on the build host in the run's checkout of
+// the release, with no agent.
 type Deploy struct {
+	// Run is the command of a command deploy, run through sh -c. It
+	// excludes everything that addresses the agent (Host, Local, Command,
+	// Project, Images, Artifacts, ComposeFile).
+	Run string `yaml:"run,omitempty"`
+	// Dir is where Run runs, relative to the project dir.
+	Dir string `yaml:"dir,omitempty"`
+	// Rollback is the command `j-cicd rollback` runs for a command deploy,
+	// in the project dir as it is on disk. Unset, rollback refuses.
+	Rollback string `yaml:"rollback,omitempty"`
+
 	// Host is the SSH destination: user@host, or an alias from
 	// ~/.ssh/config (which is where ports, keys and jump hosts belong).
 	Host string `yaml:"host,omitempty"`
@@ -68,14 +82,24 @@ type Deploy struct {
 // LocalTarget is what Target returns for a local deploy.
 const LocalTarget = "local"
 
+// CommandTarget is what Target returns for a command deploy.
+const CommandTarget = "command"
+
 // Target names where the deploy goes, for logs and run records: the ssh
-// host, or LocalTarget.
+// host, LocalTarget or CommandTarget.
 func (d *Deploy) Target() string {
-	if d.Local {
+	switch {
+	case d.IsCommand():
+		return CommandTarget
+	case d.Local:
 		return LocalTarget
 	}
 	return d.Host
 }
+
+// IsCommand reports whether this is a command deploy (run:), which
+// doesn't involve the agent.
+func (d *Deploy) IsCommand() bool { return d.Run != "" }
 
 // SendsArtifacts reports whether the deploy sends artifacts: rather than
 // images:.
@@ -142,6 +166,9 @@ func ValidProjectName(name string) bool {
 }
 
 func (d *Deploy) applyDefaults(c *Config) error {
+	if strings.TrimSpace(d.Run) != "" || d.Dir != "" || d.Rollback != "" {
+		return d.commandDefaults()
+	}
 	switch {
 	case d.Local && d.Host != "":
 		return errors.New("set host or local: true, not both")
@@ -177,15 +204,48 @@ func (d *Deploy) applyDefaults(c *Config) error {
 		d.ComposeFile = clean
 	}
 
-	for i := range d.Verify {
-		if err := d.Verify[i].applyDefaults(); err != nil {
-			return fmt.Errorf("verify[%d]: %w", i, err)
-		}
+	if err := d.verifyDefaults(); err != nil {
+		return err
 	}
 	if err := checkSelection("images", d.Images, func(n string) bool { return c.imageByName(n) != nil }); err != nil {
 		return err
 	}
 	return checkSelection("artifacts", d.Artifacts, func(n string) bool { return c.artifactByName(n) != nil })
+}
+
+func (d *Deploy) commandDefaults() error {
+	if strings.TrimSpace(d.Run) == "" {
+		return errors.New("run is required with dir or rollback (a command deploy)")
+	}
+	agentOnly := []struct {
+		key string
+		set bool
+	}{
+		{"host", d.Host != ""}, {"local", d.Local}, {"command", d.Command != ""}, {"project", d.Project != ""},
+		{"images", len(d.Images) > 0}, {"artifacts", len(d.Artifacts) > 0}, {"compose_file", d.ComposeFile != ""},
+	}
+	for _, k := range agentOnly {
+		if k.set {
+			return fmt.Errorf("run and %s can't be combined: %s addresses the agent, and a command deploy doesn't use one", k.key, k.key)
+		}
+	}
+	if d.Dir != "" {
+		clean, ok := insideProject(d.Dir)
+		if !ok {
+			return fmt.Errorf("dir %q must be a path inside the project", d.Dir)
+		}
+		d.Dir = clean
+	}
+	return d.verifyDefaults()
+}
+
+func (d *Deploy) verifyDefaults() error {
+	for i := range d.Verify {
+		if err := d.Verify[i].applyDefaults(); err != nil {
+			return fmt.Errorf("verify[%d]: %w", i, err)
+		}
+	}
+	return nil
 }
 
 // pickKind decides whether the deploy sends images or artifacts. One
@@ -236,7 +296,7 @@ func (c *Config) imageByName(name string) *Image {
 // DeployImages returns the images the deploy stage hands to the agent, in
 // images: order.
 func (c *Config) DeployImages() []*Image {
-	if c.Deploy == nil || c.Deploy.sendsArtifacts {
+	if c.Deploy == nil || c.Deploy.sendsArtifacts || c.Deploy.IsCommand() {
 		return nil
 	}
 	var out []*Image

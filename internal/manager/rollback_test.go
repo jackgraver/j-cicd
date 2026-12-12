@@ -108,3 +108,34 @@ func TestPlanRollbackProblems(t *testing.T) {
 		t.Errorf("unreachable host: plan %+v, err %v", plan, err)
 	}
 }
+
+func TestCommandRollbackRunsInTheProjectDir(t *testing.T) {
+	st, target := setup(t, "name: app\nsteps: [{run: make}]\ndeploy:\n  run: make deploy\n  rollback: make rollback\n")
+	r := &recordingRunner{}
+	run, err := Rollback(context.Background(), st, target, Options{Runner: r})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 1 || r.calls[0].cmd != "sh -c make rollback" {
+		t.Errorf("commands = %+v, want only the rollback command (no agent)", r.calls)
+	}
+	if got, _ := st.GetRun(run.ID); got.Kind != store.KindRollback || got.Status != store.StatusSuccess {
+		t.Errorf("recorded run = %+v", got)
+	}
+
+	plan, err := PlanRollback(context.Background(), target, Options{Runner: r})
+	if err != nil || plan.Host != "command" || plan.Command != "make rollback" || len(plan.Problems) != 0 || len(r.calls) != 1 {
+		t.Errorf("plan = %+v, err %v, calls %+v", plan, err, r.calls)
+	}
+}
+
+func TestCommandRollbackWithoutRollbackCommand(t *testing.T) {
+	st, target := setup(t, "name: app\nsteps: [{run: make}]\ndeploy: {run: make deploy}\n")
+	if _, err := Rollback(context.Background(), st, target, Options{Runner: &recordingRunner{}}); err == nil || !strings.Contains(err.Error(), "no rollback: command") {
+		t.Errorf("err = %v", err)
+	}
+	plan, _ := PlanRollback(context.Background(), target, Options{Runner: &recordingRunner{}})
+	if len(plan.Problems) != 1 || !strings.Contains(plan.Describe(), "PROBLEM: \"app\"'s deploy has no rollback: command") {
+		t.Errorf("plan:\n%s", plan.Describe())
+	}
+}

@@ -127,7 +127,7 @@ func TestLoadValidationErrors(t *testing.T) {
 	}{
 		{"empty file", "", "config is empty"},
 		{"no name", "steps:\n  - run: make\n", "name is required"},
-		{"nothing to do", "name: demo\n", "at least one step, image or artifact"},
+		{"nothing to do", "name: demo\n", "at least one step, image, artifact or deploy.run"},
 		{"image without repository", "name: demo\nimages:\n  - name: backend\n", "images[0].repository is required"},
 		{"empty tag", "name: demo\nimages:\n  - repository: r\n    tags: [\"\"]\n", "empty tag"},
 		{"bad duration", "name: demo\ntimeout: soon\nsteps:\n  - run: make\n", "invalid duration"},
@@ -532,5 +532,48 @@ func TestStepReuse(t *testing.T) {
 	}
 	if msg := loadErr(t, "name: demo\nsteps:\n  - run: x\n    reuse: tree\n"); !strings.Contains(msg, "invalid duration") {
 		t.Errorf("reuse: tree error = %q", msg)
+	}
+}
+
+func TestLoadCommandDeploy(t *testing.T) {
+	cfg := loadOK(t, `
+name: site
+branch: main
+steps: [{run: npm ci}]
+images: [{repository: r}]
+deploy:
+  run: npx wrangler deploy
+  dir: ./worker
+  rollback: npx wrangler rollback
+  verify: [{url: "https://example.com/v"}]
+`, "")
+	d := cfg.Deploy
+	if !d.IsCommand() || d.Dir != "worker" || d.Target() != CommandTarget || d.Verify[0].ExpectStatus != 200 {
+		t.Errorf("deploy = %+v", d)
+	}
+	if imgs := cfg.DeployImages(); len(imgs) != 0 {
+		t.Errorf("DeployImages = %v, want none: a command deploy sends nothing to an agent", imgs)
+	}
+	if d := loadOK(t, "name: s\nsteps: [{run: make}]\ndeploy: {run: make deploy}\n", "").Deploy; d.Project != "" || d.Command != "" {
+		t.Errorf("a command deploy needs no images: or artifacts: and gets no agent defaults: %+v", d)
+	}
+}
+
+func TestLoadRejectsBadCommandDeploy(t *testing.T) {
+	cases := map[string]struct{ body, want string }{
+		"run and host":      {"name: d\ndeploy: {run: x, host: h}\n", "run and host can't be combined"},
+		"run and local":     {"name: d\ndeploy: {run: x, local: true}\n", "run and local"},
+		"run and images":    {"name: d\nimages: [{name: be, repository: r}]\ndeploy: {run: x, images: [be]}\n", "run and images"},
+		"run and compose":   {"name: d\ndeploy: {run: x, compose_file: c.yaml}\n", "run and compose_file"},
+		"rollback alone":    {"name: d\nsteps: [{run: make}]\ndeploy: {rollback: x}\n", "run is required"},
+		"dir outside":       {"name: d\ndeploy: {run: x, dir: ../up}\n", "inside the project"},
+		"verify still read": {"name: d\ndeploy: {run: x, verify: [{url: ftp://x}]}\n", "verify[0]"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := loadErr(t, tc.body); !strings.Contains(got, tc.want) {
+				t.Errorf("error = %q, want it to mention %q", got, tc.want)
+			}
+		})
 	}
 }

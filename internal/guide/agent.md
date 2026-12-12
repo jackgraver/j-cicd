@@ -103,6 +103,14 @@ restarts their systemd unit and checks it; `deploy.local: true` does that
 on this machine, without ssh. `build` builds and hashes artifacts but
 installs nothing. The plan shows which kind a project is and where it goes.
 
+Command deploys (`deploy.run`, e.g. `npx wrangler deploy`) ship through a
+vendor CLI: no agent, no host. After the steps (and any image push) pass,
+the command runs on this machine in the release's clean checkout (in
+`deploy.dir`, if set), with `J_CICD_PROJECT` and `J_CICD_REVISION` in its
+environment and the user's own login for the vendor. `check` and `merge`
+trials never run it. Nothing rolls a failed command deploy back by
+itself: a failure means whatever the command did stands.
+
 ## Checking before merging
 
 Lint, tests and the build run inside a deploy, so a failure found there is
@@ -308,6 +316,13 @@ the database. It never happens by itself after a successful deploy, and
 running it again undoes it. `j-cicd rollback <name> --plan` asks the deploy
 host's agent, read-only, what is deployed (CURRENT) and what a rollback
 would put back (PREVIOUS).
+
+For a command deploy, rollback runs the config's `deploy.rollback` command
+(in the project dir as it is on disk) and does only what that command
+does; running it again is an undo only if the command is one. Without
+`deploy.rollback` it refuses: redeploy an earlier commit with
+`j-cicd deploy <name> --commit <rev>` instead. `--plan` shows the command
+without running it.
 
 Because the database stays as it is, a release with a migration isn't
 undone by a rollback: before rolling one back, look at the project's

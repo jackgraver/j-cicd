@@ -308,7 +308,11 @@ func logRun(run store.Run) {
 		}
 	}
 	if run.Deployed {
-		log.Printf("  deployed to %s", run.DeployHost)
+		if run.DeployHost == config.CommandTarget {
+			log.Printf("  deployed by its deploy command")
+		} else {
+			log.Printf("  deployed to %s", run.DeployHost)
+		}
 	}
 	for _, v := range run.Verified {
 		log.Printf("  verified %s (%d attempt(s), %.1fs)", v.URL, v.Attempts, v.Seconds)

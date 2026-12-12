@@ -94,6 +94,19 @@ deploy:                 # optional
       timeout: 2m                             # keep retrying this long (default 2m; 0 = once)
 ```
 
+A project shipped by a vendor CLI uses a command deploy instead (`run:`
+can't be combined with `host`, `local`, `command`, `project`, `images`,
+`artifacts` or `compose_file`):
+
+```yaml
+deploy:
+  run: npx wrangler deploy           # sh -c on this machine, in the release checkout
+  dir: worker                        # optional, relative to the project dir
+  rollback: npx wrangler rollback    # optional: what `j-cicd rollback` runs (in the project dir on disk)
+  timeout: 5m
+  verify: [...]                      # as above
+```
+
 Design decisions behind it:
 
 - **Strict validation**, because the config decides what gets published:
@@ -106,9 +119,16 @@ Design decisions behind it:
   revision (`<rev>-dirty` for a dirty working tree), so every build leaves
   an immutable handle. A deploy sends `repo:<revision>`, never `latest`; the
   agent resolves it to a digest and records that. Every step and docker
-  command gets `J_CICD_REVISION` in its environment, so an app can expose
+  command gets `J_CICD_REVISION` (and `J_CICD_PROJECT`) in its environment, so an app can expose
   its commit for `verify:` to look for (served with `Cache-Control:
   no-store`).
+- **Command deploys** (`deploy.run`) bypass the agent: after the steps
+  and image pushes the command runs in the snapshot with the step
+  environment, recorded with deploy host `command`. It is a deploy, not a
+  step, so `check` and merge trials never run it. With no agent there is
+  no automatic rollback; `j-cicd rollback` runs `deploy.rollback` in the
+  project dir as it is on disk (the vendor CLI needs no release tree to
+  revert, and that's where it's installed), and refuses without one.
 - **Release branch.** With `branch:` a run never builds the directory as it
   is on disk: it fetches `<remote>/<branch>` (2 minute limit, no credential
   prompts; a failed fetch fails the run), checks the commit out as a

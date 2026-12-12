@@ -184,8 +184,8 @@ func (c *Config) applyDefaults(revision string) error {
 			return fmt.Errorf("remote %q is not a valid remote name", c.Remote)
 		}
 	}
-	if len(c.Steps) == 0 && len(c.Images) == 0 && len(c.Artifacts) == 0 {
-		return errors.New("must define at least one step, image or artifact")
+	if len(c.Steps) == 0 && len(c.Images) == 0 && len(c.Artifacts) == 0 && (c.Deploy == nil || c.Deploy.Run == "") {
+		return errors.New("must define at least one step, image, artifact or deploy.run")
 	}
 
 	for i := range c.Steps {

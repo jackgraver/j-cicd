@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"j-cicd/internal/cli"
+	"j-cicd/internal/config"
 	"j-cicd/internal/manager"
 	"j-cicd/internal/runlog"
 	"j-cicd/internal/store"
@@ -223,7 +224,7 @@ func agentNext(r store.Run) []string {
 
 // agentStatus is the command that shows the agent's view of a project.
 func agentStatus(host, project string) string {
-	if host == "" || project == "" {
+	if host == "" || project == "" || host == config.CommandTarget {
 		return ""
 	}
 	if host == "local" {
