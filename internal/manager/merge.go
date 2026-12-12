@@ -40,7 +40,8 @@ const (
 // (the "trial" stage), runs the steps the config committed there has, and
 // then has GitHub merge the PR with method, provided neither side moved
 // since: the base branch must still be at the commit tested against, and
-// the PR's head at the commit tested (gh's --match-head-commit). The
+// the PR's head at the commit tested (gh's --match-head-commit). A base
+// that moved is fetched and tested again, up to maxBaseRetries times. The
 // project directory, its checkout and local branches are never touched.
 //
 // Problems with the PR itself (closed, draft, from a fork, conflicting,
@@ -69,35 +70,60 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 		PR: &store.RunPR{Number: number, Title: pr.Title, URL: pr.URL, Base: pr.BaseRefName,
 			BaseCommit: base, Head: head, Method: method},
 	}, opts, what, func(env *runEnv) error {
-		// Steps write build output into the checkout, and merges hold no
-		// lock, so the checkout is unique to this run.
-		snapDir := filepath.Join(st.Root(), "snapshots", fmt.Sprintf("%s-merge-%d-%d", t.Name, os.Getpid(), time.Now().UnixNano()))
-
-		env.tracker.Begin(pipeline.KindMerge, mergeStageTrial)
-		prep, err := trialMerge(ctx, snapDir, m, env)
-		if err == nil && len(prep.cfg.Steps) == 0 {
-			// Merging "because nothing failed" would be merging untested.
-			prep.cleanup()
-			err = pipeline.NewStageError(pipeline.KindMerge, mergeStageTrial,
-				fmt.Errorf("the merged config has no steps:, so nothing would be tested before merging PR #%d; nothing was merged", number))
+		for retries := 0; ; retries++ {
+			err := tryMerge(ctx, st, t.Name, m, method, opts, env)
+			var moved *baseMovedError
+			if !errors.As(err, &moved) || retries == maxBaseRetries {
+				return err
+			}
+			// Another merge landed meanwhile; a conflict with it fails the
+			// retried trial like any other.
+			env.tracker.ClearFailure()
+			env.log.Printf("testing PR #%d again on %s/%s at %s (retry %d of %d)", number, remote, pr.BaseRefName, short(moved.now), retries+1, maxBaseRetries)
+			if err := fetchBase(ctx, m); err != nil {
+				return err
+			}
+			env.run.PR.BaseCommit = m.base
 		}
-		env.tracker.End(err)
-		if err != nil {
-			return err
-		}
-		defer prep.cleanup()
-
-		opts.StepsOnly = true
-		// The steps' stages follow the trial's on the run's one tracker.
-		if err := execute(ctx, prep, opts, env); err != nil {
-			return err
-		}
-
-		env.tracker.Begin(pipeline.KindMerge, mergeStageGitHub)
-		err = mergeOnGitHub(ctx, m.dir, remote, m.prs, pr, method, head, base, env)
-		env.tracker.End(err)
-		return err
 	})
+}
+
+// maxBaseRetries is how many times a merge is tested again when its base
+// branch moved while its steps ran.
+const maxBaseRetries = 1
+
+// tryMerge merges the PR into m.base in a throwaway checkout, runs the
+// merged config's steps there, and, if they pass, merges the PR on GitHub.
+// A base branch that moved meanwhile is a *baseMovedError.
+func tryMerge(ctx context.Context, st *store.Store, project string, m *mergeSetup, method string, opts Options, env *runEnv) error {
+	// Steps write build output into the checkout, and merges hold no
+	// lock, so the checkout is unique to this run.
+	snapDir := filepath.Join(st.Root(), "snapshots", fmt.Sprintf("%s-merge-%d-%d", project, os.Getpid(), time.Now().UnixNano()))
+
+	env.tracker.Begin(pipeline.KindMerge, mergeStageTrial)
+	prep, err := trialMerge(ctx, snapDir, m, env)
+	if err == nil && len(prep.cfg.Steps) == 0 {
+		// Merging "because nothing failed" would be merging untested.
+		prep.cleanup()
+		err = pipeline.NewStageError(pipeline.KindMerge, mergeStageTrial,
+			fmt.Errorf("the merged config has no steps:, so nothing would be tested before merging PR #%d; nothing was merged", m.pr.Number))
+	}
+	env.tracker.End(err)
+	if err != nil {
+		return err
+	}
+	defer prep.cleanup()
+
+	opts.StepsOnly = true
+	// The steps' stages follow the trial's on the run's one tracker.
+	if err := execute(ctx, prep, opts, env); err != nil {
+		return err
+	}
+
+	env.tracker.Begin(pipeline.KindMerge, mergeStageGitHub)
+	err = mergeOnGitHub(ctx, m.dir, m.remote, m.prs, m.pr, method, m.head, m.base, env)
+	env.tracker.End(err)
+	return err
 }
 
 // mergeSetup is a pull request looked up and fetched, ready to be merged
@@ -279,6 +305,37 @@ func fetchPR(ctx context.Context, dir, remote string, pr github.PR) (head, base 
 	return head, base, cleanup, nil
 }
 
+// fetchBase fetches the PR's base branch again, after it moved, and makes
+// its new commit m.base.
+func fetchBase(ctx context.Context, m *mergeSetup) error {
+	baseRef := "refs/remotes/" + m.remote + "/" + m.pr.BaseRefName
+	fctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	if _, err := gitWith(fctx, m.dir, fetchEnv(ctx, m.dir), "fetch", "--quiet", "--no-tags", m.remote,
+		"+refs/heads/"+m.pr.BaseRefName+":"+baseRef); err != nil {
+		return fmt.Errorf("fetching %s from %s again: %w; nothing was merged", m.pr.BaseRefName, m.remote, err)
+	}
+	base, err := git(ctx, m.dir, "rev-parse", "--verify", "--quiet", baseRef+"^{commit}")
+	if err != nil {
+		return fmt.Errorf("%s/%s wasn't fetched; nothing was merged", m.remote, m.pr.BaseRefName)
+	}
+	m.base = base
+	return nil
+}
+
+// baseMovedError is a base branch that moved from the commit a PR was
+// tested on to now before it was merged.
+type baseMovedError struct {
+	remote, branch string
+	pr             int
+	was, now       string
+}
+
+func (e *baseMovedError) Error() string {
+	return fmt.Sprintf("%s/%s moved from %s to %s while PR #%d was being tested, so what passed isn't what would merge; nothing was merged: run the merge again",
+		e.remote, e.branch, short(e.was), short(e.now), e.pr)
+}
+
 // trialMerge checks the base out at snapDir, merges the PR's head into it
 // there, and loads the config the merged tree has: what the PR would put on
 // the base branch, ready for its steps to run.
@@ -329,8 +386,7 @@ func mergeOnGitHub(ctx context.Context, dir, remote string, prs PullRequests, pr
 		return fail(fmt.Errorf("reading %s/%s before merging: %w; nothing was merged", remote, pr.BaseRefName, err))
 	}
 	if now, _, _ := strings.Cut(out, "\t"); now != base {
-		return fail(fmt.Errorf("%s/%s moved from %s to %s while PR #%d was being tested, so what passed isn't what would merge; nothing was merged: run the merge again",
-			remote, pr.BaseRefName, short(base), short(now), pr.Number))
+		return fail(&baseMovedError{remote: remote, branch: pr.BaseRefName, pr: pr.Number, was: base, now: now})
 	}
 
 	env.log.Printf("merging PR #%d on GitHub (%s, head %s)", pr.Number, method, short(head))
