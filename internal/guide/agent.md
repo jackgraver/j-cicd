@@ -51,6 +51,12 @@ by its registered name or by its directory (default: the current one).
 
 - Deploy through j-cicd only. Image projects are never built or pushed by
   hand for a deploy, and nothing is copied onto the VPS by hand.
+- That includes `j-cicd-agent` itself. When a deploy needs a newer agent
+  (the `preflight` says to upgrade it, or the change adds something the
+  agent must understand), upgrade it with `j-cicd deploy j-cicd-vps-agent`
+  (the agent deploys itself as a files project, from j-cicd's
+  `.cicd-vps-agent.yaml`), then deploy the project. Never build and copy
+  the agent by hand; that is for the very first install only.
 - Ask the user before a production deploy (`deploy`, `merge --deploy`)
   unless they already told you to deploy.
 - A deploy ships a commit of the release branch, never a working tree.
@@ -296,7 +302,8 @@ says what is live, and so what to do:
 A deploying run first asks the agent `hello` in its `preflight` stage. A
 `preflight` failure saying `agent on <host> speaks protocol N, this j-cicd
 speaks 2: upgrade j-cicd-agent on <host>` means the two binaries are out of
-step: upgrade the agent (or j-cicd), nothing was built or changed.
+step: upgrade the agent (`j-cicd deploy j-cicd-vps-agent`) or j-cicd,
+nothing was built or changed.
 Cancelling a deploying run (`j-cicd cancel`, Ctrl-C, a timeout) asks the
 agent to stop, and it rolls back before the run ends.
 
