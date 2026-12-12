@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"j-cicd/internal/protocol"
 	"j-cicd/internal/store"
 )
 
@@ -334,5 +335,34 @@ func TestCommandDeployRunsInTheReleaseCheckout(t *testing.T) {
 	}
 	if got, _ := st.GetRun(run.ID); !got.Deployed || got.DeployHost != "command" || got.Agent != nil {
 		t.Errorf("recorded run = %+v", got)
+	}
+}
+
+// A deploy plan asks the agent (hello, read-only) whether it can take the
+// release, so a too-old agent is a PROBLEM before anything builds.
+func TestPlanAsksTheAgent(t *testing.T) {
+	st, target, _ := releaseRepo(t)
+	gitT(t, target.Dir, "checkout", "-q", "main")
+	write(t, filepath.Join(target.Dir, ".cicd.yaml"), "name: app\nbranch: main\nimages:\n  - {name: web, repository: r.example.com/app}\ndeploy:\n  host: vps\n  agent_spec: deploy/agent.yaml\n")
+	write(t, filepath.Join(target.Dir, "deploy", "agent.yaml"), "services: [{name: web, image_var: WEB_IMAGE, repository: r.example.com/app}]\n")
+	gitT(t, target.Dir, "add", ".")
+	gitT(t, target.Dir, "commit", "-q", "-m", "spec")
+
+	r := &recordingRunner{}
+	r.agent.Hello = &protocol.Hello{Protocol: protocol.Version, AgentVersion: "old", Project: &protocol.HelloProject{Name: "app"}}
+	plan, err := MakePlan(context.Background(), st, target, Options{Push: true, Deploy: true, Runner: r})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Problems) != 1 || !strings.Contains(plan.Problems[0], "j-cicd deploy j-cicd-vps-agent") || r.agent.Hellos != 1 {
+		t.Errorf("plan:\n%s", plan.Describe())
+	}
+	if !strings.Contains(plan.Describe(), "agent spec: deploy/agent.yaml") {
+		t.Errorf("plan:\n%s", plan.Describe())
+	}
+
+	r = &recordingRunner{}
+	if plan, _ = MakePlan(context.Background(), st, target, Options{Push: true, Deploy: true, Runner: r}); len(plan.Problems) != 0 || len(r.agent.Requests) != 0 {
+		t.Errorf("current agent: plan:\n%s requests %+v", plan.Describe(), r.agent.Requests)
 	}
 }

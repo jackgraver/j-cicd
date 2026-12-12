@@ -87,6 +87,7 @@ deploy:                 # optional
   # artifacts: [mini-bot]        # optional, the same for artifacts: (a deploy sends one kind, never both)
   timeout: 10m                   # optional, default the top-level timeout
   compose_file: deploy/compose.yaml   # optional: sent with the deploy
+  agent_spec: deploy/agent.yaml       # optional: the agent's services: and pre_swap, sent with the deploy
   verify:                        # optional: checks of the live site after the deploy
     - url: https://app.example.com/version.json
       expect_body_contains: "{{revision}}"   # default: any body
@@ -122,6 +123,16 @@ Design decisions behind it:
   command gets `J_CICD_REVISION` (and `J_CICD_PROJECT`) in its environment, so an app can expose
   its commit for `verify:` to look for (served with `Cache-Control:
   no-store`).
+- **Agent spec** (`deploy.agent_spec`): a compose project's `services:`
+  and `pre_swap` ship with each release, stored by the agent as the
+  `agent-spec` component beside the compose file, so a rollback restores
+  them with the images. A release without one runs with the host config's
+  (the fallback for releases from before the switch). j-cicd parses it in
+  the preflight with the agent's own parser (`agent.ParseSpec`), and only
+  sends it to an agent whose `hello` lists the `agent_spec` feature; an
+  older one refuses the manifest's unknown field anyway. `deploy --plan`
+  runs the handshake (read-only) so a too-old agent is a PROBLEM before
+  the build.
 - **Command deploys** (`deploy.run`) bypass the agent: after the steps
   and image pushes the command runs in the snapshot with the step
   environment, recorded with deploy host `command`. It is a deploy, not a

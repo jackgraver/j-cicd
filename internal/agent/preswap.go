@@ -65,10 +65,12 @@ func (h *PreSwap) borrowsImage() bool { return h.imageService() != h.Service }
 // service whose image it runs in is among those about to change. Named,
 // so it can be found and stopped if it has to be.
 func (t *composeTarget) PreSwapName(p Plan) string {
-	h := t.proj.PreSwap
-	if h == nil {
+	proj, err := t.projectFor(p.to())
+	if err != nil || proj.PreSwap == nil {
+		// An error stops the deploy when Apply hits it too.
 		return ""
 	}
+	h := proj.PreSwap
 	if _, ok := p.change(h.imageService()); !ok {
 		t.a.log.Printf("pre_swap: skipped, %s is not changing", h.imageService())
 		return ""
@@ -80,8 +82,16 @@ func (t *composeTarget) PreSwapName(p Plan) string {
 // the new release, named name. Its output streams into the deploy's like
 // any other command's.
 func (t *composeTarget) PreSwap(ctx context.Context, p Plan, name string) error {
-	h := t.proj.PreSwap
-	if h == nil || name == "" {
+	if name == "" {
+		return nil
+	}
+	rs := p.to()
+	proj, err := t.projectFor(rs)
+	if err != nil {
+		return err
+	}
+	h := proj.PreSwap
+	if h == nil {
 		return nil
 	}
 	hctx, cancel := ctx, context.CancelFunc(func() {})
@@ -90,8 +100,7 @@ func (t *composeTarget) PreSwap(ctx context.Context, p Plan, name string) error 
 	}
 	defer cancel()
 
-	rs := p.to()
-	proj, env := t.withCompose(rs[ComposeComponent]), imageEnv(t.proj, rs)
+	env := imageEnv(proj, rs)
 	if h.borrowsImage() {
 		if err := t.checkBorrowedImage(hctx, proj, env, rs[h.ImageFrom].Ref); err != nil {
 			return err
@@ -104,7 +113,7 @@ func (t *composeTarget) PreSwap(ctx context.Context, p Plan, name string) error 
 	args := append([]string{"run", "--rm", "--no-deps", "-T", "--name", name, h.Service}, h.Command...)
 	what := strings.Join(h.Command, " ")
 	t.a.log.Printf("pre_swap: running %q in %s %s", what, h.Service, rs[h.imageService()].Label())
-	err := t.a.compose(hctx, proj, env, args...)
+	err = t.a.compose(hctx, proj, env, args...)
 	if err == nil {
 		t.a.log.Printf("pre_swap: %q succeeded", what)
 		return nil
@@ -126,7 +135,7 @@ func (t *composeTarget) PreSwap(ctx context.Context, p Plan, name string) error 
 // image_from's new image. Nothing else ties its image: to that image_var,
 // and a fixed tag there would quietly run the command from an old image.
 func (t *composeTarget) checkBorrowedImage(ctx context.Context, proj *Project, env []string, want string) error {
-	h := t.proj.PreSwap
+	h := proj.PreSwap
 	out, err := t.a.composeOutput(ctx, proj, env, "config", "--format", "json", h.Service)
 	if err != nil {
 		return fmt.Errorf("checking pre_swap service %s in the compose file: %w", h.Service, err)

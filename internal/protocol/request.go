@@ -11,6 +11,7 @@ import (
 const (
 	MaxManifest = 1 << 20
 	MaxCompose  = 1 << 20
+	MaxSpec     = 1 << 20
 	MaxArtifact = 2 << 30
 )
 
@@ -40,6 +41,11 @@ type Request struct {
 	// ComposeFile is the compose file that goes with the release (kind
 	// images), if the build host sends one.
 	ComposeFile *Payload `json:"compose_file,omitempty"`
+	// AgentSpec is the release's agent spec (kind images): its services
+	// and pre_swap, if the build host sends one. Only an agent whose Hello
+	// lists the "agent_spec" feature accepts it; an older one refuses the
+	// manifest's unknown field.
+	AgentSpec *Payload `json:"agent_spec,omitempty"`
 	// Files are the files to install (kind files).
 	Files []File `json:"files,omitempty"`
 	// ClientVersion is the j-cicd that sent the request, for the agent's
@@ -97,11 +103,14 @@ func (r *Request) FileRefs() []FileRef {
 }
 
 // Payloads is every entry the manifest declares, in bundle order: the
-// compose file, then the files.
+// compose file, the agent spec, then the files.
 func (r *Request) Payloads() []Payload {
 	var out []Payload
 	if r.ComposeFile != nil {
 		out = append(out, *r.ComposeFile)
+	}
+	if r.AgentSpec != nil {
+		out = append(out, *r.AgentSpec)
 	}
 	for _, f := range r.Files {
 		out = append(out, f.Payload)
@@ -132,8 +141,8 @@ func (r *Request) Validate() error {
 	}
 	switch r.Operation {
 	case OpRollback:
-		if len(r.Images) > 0 || len(r.Files) > 0 || r.ComposeFile != nil {
-			return errors.New("a rollback carries no images, files or compose file")
+		if len(r.Images) > 0 || len(r.Files) > 0 || r.ComposeFile != nil || r.AgentSpec != nil {
+			return errors.New("a rollback carries no images, files, compose file or agent spec")
 		}
 		if r.Kind != "" && r.Kind != KindImages && r.Kind != KindFiles {
 			return fmt.Errorf("unknown kind %q", r.Kind)
@@ -155,8 +164,8 @@ func (r *Request) Validate() error {
 			return err
 		}
 	case KindFiles:
-		if len(r.Images) > 0 || r.ComposeFile != nil {
-			return errors.New("a files deploy carries no images or compose file")
+		if len(r.Images) > 0 || r.ComposeFile != nil || r.AgentSpec != nil {
+			return errors.New("a files deploy carries no images, compose file or agent spec")
 		}
 		if len(r.Files) == 0 {
 			return errors.New("no files to deploy")
@@ -179,6 +188,9 @@ func (r *Request) Validate() error {
 	}
 	if c := r.ComposeFile; c != nil && (c.Size <= 0 || c.Size > MaxCompose) {
 		return fmt.Errorf("compose file must be 1 byte to %d KiB, got %d bytes", MaxCompose>>10, c.Size)
+	}
+	if c := r.AgentSpec; c != nil && (c.Size <= 0 || c.Size > MaxSpec) {
+		return fmt.Errorf("agent spec must be 1 byte to %d KiB, got %d bytes", MaxSpec>>10, c.Size)
 	}
 	paths := map[string]bool{}
 	for _, p := range r.Payloads() {

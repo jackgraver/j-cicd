@@ -33,7 +33,7 @@ const DefaultAgentCommand = "j-cicd-agent"
 type Deploy struct {
 	// Run is the command of a command deploy, run through sh -c. It
 	// excludes everything that addresses the agent (Host, Local, Command,
-	// Project, Images, Artifacts, ComposeFile).
+	// Project, Images, Artifacts, ComposeFile, AgentSpec).
 	Run string `yaml:"run,omitempty"`
 	// Dir is where Run runs, relative to the project dir.
 	Dir string `yaml:"dir,omitempty"`
@@ -70,6 +70,12 @@ type Deploy struct {
 	// rollback restores the one that went with the previous release).
 	// Unset, the agent uses the compose file named in its own config.
 	ComposeFile string `yaml:"compose_file,omitempty"`
+	// AgentSpec, relative to the project dir, is the release's agent spec:
+	// its services: (repository -> compose service and image variable)
+	// and pre_swap, sent with every deploy like ComposeFile, so settings
+	// that change with the code ship with it and go back with a rollback.
+	// Unset, the agent uses its own config's services: and pre_swap.
+	AgentSpec string `yaml:"agent_spec,omitempty"`
 	// Verify are checks run against the live site after the agent reports
 	// a healthy deploy, to prove users are being served this release.
 	Verify []Verify `yaml:"verify,omitempty"`
@@ -191,17 +197,23 @@ func (d *Deploy) applyDefaults(c *Config) error {
 	if err := d.pickKind(c); err != nil {
 		return err
 	}
-	if d.ComposeFile != "" {
+	// These are part of the release, so they have to come from the tree
+	// being built, not from wherever this host keeps things.
+	for _, f := range []struct {
+		key  string
+		path *string
+	}{{"compose_file", &d.ComposeFile}, {"agent_spec", &d.AgentSpec}} {
+		if *f.path == "" {
+			continue
+		}
 		if d.sendsArtifacts {
-			return errors.New("compose_file goes with images; an artifacts deploy has no compose file")
+			return fmt.Errorf("%s goes with images; an artifacts deploy has none", f.key)
 		}
-		// It's part of the release, so it has to come from the tree
-		// being built, not from wherever this host keeps things.
-		clean, ok := insideProject(d.ComposeFile)
+		clean, ok := insideProject(*f.path)
 		if !ok {
-			return fmt.Errorf("compose_file %q must be a path inside the project", d.ComposeFile)
+			return fmt.Errorf("%s %q must be a path inside the project", f.key, *f.path)
 		}
-		d.ComposeFile = clean
+		*f.path = clean
 	}
 
 	if err := d.verifyDefaults(); err != nil {
@@ -223,6 +235,7 @@ func (d *Deploy) commandDefaults() error {
 	}{
 		{"host", d.Host != ""}, {"local", d.Local}, {"command", d.Command != ""}, {"project", d.Project != ""},
 		{"images", len(d.Images) > 0}, {"artifacts", len(d.Artifacts) > 0}, {"compose_file", d.ComposeFile != ""},
+		{"agent_spec", d.AgentSpec != ""},
 	}
 	for _, k := range agentOnly {
 		if k.set {

@@ -117,11 +117,11 @@ func (a *Agent) Stream(ctx context.Context, c execx.Cmd) (handled bool, err erro
 		h := a.Hello
 		a.mu.Unlock()
 		if h == nil {
-			// The project asked about, with no kind or components, which
+			// The project asked about, with every feature and no kind or components, which
 			// the build host leaves unchecked.
 			script := c.Args[len(c.Args)-1]
 			project := strings.Trim(strings.TrimSpace(script[strings.Index(script, "'hello'")+len("'hello'"):]), "'")
-			h = &protocol.Hello{Protocol: protocol.Version, AgentVersion: "test", Project: &protocol.HelloProject{Name: project}}
+			h = &protocol.Hello{Protocol: protocol.Version, AgentVersion: "test", Features: []string{"agent_spec"}, Project: &protocol.HelloProject{Name: project}}
 		}
 		return true, json.NewEncoder(stdout).Encode(h)
 	}

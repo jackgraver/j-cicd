@@ -70,6 +70,8 @@ type Project struct {
 	PreDeploy string `yaml:"pre_deploy,omitempty"`
 	// PreSwap runs a command in one service's new image after pre_deploy
 	// and before any container changes (e.g. database migrations).
+	// Services and PreSwap may instead come with each release (Spec); the
+	// config's then apply only to releases sent without one.
 	PreSwap  *PreSwap  `yaml:"pre_swap,omitempty"`
 	Services []Service `yaml:"services,omitempty"`
 
@@ -182,9 +184,13 @@ func (p *Project) validate() error {
 	if p.ComposeFile == "" {
 		return errors.New("compose_file is required (or files: for a project that installs files)")
 	}
-	if len(p.Services) == 0 {
-		return errors.New("services: must list at least one service")
-	}
+	return p.validateServices()
+}
+
+// validateServices checks services: and pre_swap, from the host config or
+// a release's spec. A compose project with none in its config takes them
+// from every release (deploy.agent_spec).
+func (p *Project) validateServices() error {
 	// Each of these must be unambiguous: a repository that mapped to two
 	// services, or two services sharing a variable, would deploy the
 	// wrong thing without any error.
@@ -197,6 +203,8 @@ func (p *Project) validate() error {
 			return fmt.Errorf("services[%d].image_var %q is not a valid variable name", i, s.ImageVar)
 		case s.Repository == "":
 			return fmt.Errorf("services[%d].repository is required", i)
+		case releaseFileComponent(s.Name):
+			return fmt.Errorf("service name %q is reserved for the agent's own use", s.Name)
 		case names[s.Name]:
 			return fmt.Errorf("service %q is listed twice", s.Name)
 		case vars[s.ImageVar]:

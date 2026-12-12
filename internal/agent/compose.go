@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -18,9 +16,9 @@ import (
 // composeTarget deploys a compose project's images: tags are pinned to
 // the digests they resolve to before anything runs, only the services
 // that change are recreated (--no-deps), untouched services stay pinned
-// to their recorded digests, and the compose file sent with a release is
-// stored and is a component like any other, so it goes back with a
-// rollback.
+// to their recorded digests, and the compose file and spec sent with a
+// release are stored and are components like any other, so they go back
+// with a rollback.
 type composeTarget struct {
 	a    *Agent
 	proj *Project
@@ -63,7 +61,16 @@ func parseRef(ref string) (repo, tag, digest string, err error) {
 // and that mismatch is otherwise silent in both directions (green build,
 // green deploy, production unchanged).
 func (t *composeTarget) Want(req *Request) (Releases, error) {
-	p := t.proj
+	p, spec := t.proj, Release{}
+	if req.Spec != nil {
+		s, err := ParseSpec(req.Spec)
+		if err != nil {
+			return nil, fmt.Errorf("the release's agent spec: %w", err)
+		}
+		p, spec = p.withSpec(s), Release{Ref: "sha256:" + sha256Hex(req.Spec)}
+	} else if len(p.Services) == 0 {
+		return nil, fmt.Errorf("project %q has no services: in the agent config, so each deploy must send them (deploy.agent_spec in .cicd.yaml)", p.Name)
+	}
 	// Revision is allowed: the build host sends it with every deploy, and
 	// it is recorded in the result. Only files mark an artifacts request.
 	if len(req.Files) > 0 || req.Artifacts != nil {
@@ -80,7 +87,7 @@ func (t *composeTarget) Want(req *Request) (Releases, error) {
 		}
 		svc := p.serviceFor(repo)
 		if svc == nil {
-			return nil, fmt.Errorf("project %q has no service for repository %s (check services: in the agent config against images: in .cicd.yaml)", p.Name, repo)
+			return nil, fmt.Errorf("project %q has no service for repository %s (check services: in the agent spec or config against images: in .cicd.yaml)", p.Name, repo)
 		}
 		if _, dup := want[svc.Name]; dup {
 			return nil, fmt.Errorf("service %q was given two images", svc.Name)
@@ -90,17 +97,24 @@ func (t *composeTarget) Want(req *Request) (Releases, error) {
 	if req.Compose != nil {
 		want[ComposeComponent] = Release{Ref: "sha256:" + sha256Hex(req.Compose)}
 	}
+	// Always wanted, unlike the compose file: a deploy without a spec runs
+	// the config's services:, which needn't match a spec still recorded.
+	want[SpecComponent] = spec
 	return want, nil
 }
 
-// Receive stores the compose file sent with the deploy, if any, under its
-// content hash.
+// Receive stores the compose file and spec sent with the deploy, if any,
+// under their content hashes.
 func (t *composeTarget) Receive(req *Request) error {
-	if req.Compose == nil {
-		return nil
+	if req.Compose != nil {
+		if _, err := composeFiles.store(t.a.cfg.StateDir, t.proj.Name, req.Compose); err != nil {
+			return fmt.Errorf("storing the compose file: %w", err)
+		}
 	}
-	if _, err := storeCompose(t.a.cfg.StateDir, t.proj.Name, req.Compose); err != nil {
-		return fmt.Errorf("storing the compose file: %w", err)
+	if req.Spec != nil {
+		if _, err := specFiles.store(t.a.cfg.StateDir, t.proj.Name, req.Spec); err != nil {
+			return fmt.Errorf("storing the agent spec: %w", err)
+		}
 	}
 	return nil
 }
@@ -109,19 +123,14 @@ func (t *composeTarget) Receive(req *Request) error {
 // to. From here on only the digest is used, so what runs (and what is
 // recorded for rollback) can't change if the tag is moved later.
 func (t *composeTarget) Stage(ctx context.Context, committed, want Releases) (Plan, error) {
-	a, p := t.a, t.proj
-	curCompose := Release{}
-	if c, ok := committed[ComposeComponent]; ok {
-		curCompose = c.bare()
-	}
-	newCompose, composeChanged := curCompose, false
-	if w, ok := want[ComposeComponent]; ok && !w.same(curCompose) {
-		newCompose, composeChanged = w, true
-	}
-	if err := t.checkStored(newCompose); err != nil {
+	a := t.a
+	curCompose, newCompose, composeChanged := wantedFile(committed, want, ComposeComponent)
+	curSpec, newSpec, specChanged := wantedFile(committed, want, SpecComponent)
+	configChanged := composeChanged || specChanged
+	p, err := t.projectFor(Releases{ComposeComponent: newCompose, SpecComponent: newSpec})
+	if err != nil {
 		return Plan{}, err
 	}
-	newProj := t.withCompose(newCompose)
 
 	var svcs []string
 	for _, s := range p.Services {
@@ -130,7 +139,7 @@ func (t *composeTarget) Stage(ctx context.Context, committed, want Releases) (Pl
 		}
 	}
 	for name := range want {
-		if name != ComposeComponent && p.serviceNamed(name) == nil {
+		if !releaseFileComponent(name) && p.serviceNamed(name) == nil {
 			return Plan{}, fmt.Errorf("project %q has no service %q", p.Name, name)
 		}
 	}
@@ -145,7 +154,7 @@ func (t *composeTarget) Stage(ctx context.Context, committed, want Releases) (Pl
 		pull[k] = v
 	}
 	if len(svcs) > 0 {
-		if err := a.compose(ctx, newProj, imageEnv(p, pull), append([]string{"pull"}, svcs...)...); err != nil {
+		if err := a.compose(ctx, p, imageEnv(p, pull), append([]string{"pull"}, svcs...)...); err != nil {
 			return Plan{}, fmt.Errorf("pulling: %w", err)
 		}
 	}
@@ -162,7 +171,7 @@ func (t *composeTarget) Stage(ctx context.Context, committed, want Releases) (Pl
 		}
 		ch := Change{Component: name, To: w}
 		if cur, ok := committed[name]; ok {
-			if cur.same(w) && !composeChanged {
+			if cur.same(w) && !configChanged {
 				a.log.Printf("[%s] already running %s", name, cur.Label())
 				continue
 			}
@@ -170,12 +179,18 @@ func (t *composeTarget) Stage(ctx context.Context, committed, want Releases) (Pl
 		}
 		plan.Changes = append(plan.Changes, ch)
 	}
-	if composeChanged {
-		// A new compose file can change any service's config (environment,
-		// ports, healthcheck), so every deployed service is brought up
-		// with it; compose itself recreates only those whose config
-		// actually differs. Services never deployed are left alone.
-		a.log.Printf("compose file changed (%s -> %s): applying it to every deployed service", curCompose.Label(), newCompose.Label())
+	if configChanged {
+		// A new compose file or spec can change any service's config
+		// (environment, ports, healthcheck, image variable), so every
+		// deployed service is brought up with it; compose itself recreates
+		// only those whose config actually differs. Services never
+		// deployed are left alone.
+		if composeChanged {
+			a.log.Printf("compose file changed (%s -> %s): applying it to every deployed service", curCompose.Label(), newCompose.Label())
+		}
+		if specChanged {
+			a.log.Printf("agent spec changed (%s -> %s): applying it to every deployed service", curSpec.Label(), newSpec.Label())
+		}
 		var all []Change
 		for _, s := range p.Services {
 			if c, ok := plan.change(s.Name); ok {
@@ -184,30 +199,62 @@ func (t *composeTarget) Stage(ctx context.Context, committed, want Releases) (Pl
 				all = append(all, Change{Component: s.Name, From: &cur, To: cur.bare()})
 			}
 		}
-		from := curCompose
-		if c, ok := committed[ComposeComponent]; ok {
-			from = c
+		for _, f := range []struct {
+			component string
+			changed   bool
+			to        Release
+		}{{ComposeComponent, composeChanged, newCompose}, {SpecComponent, specChanged, newSpec}} {
+			if !f.changed {
+				continue
+			}
+			from := committed[f.component]
+			all = append(all, Change{Component: f.component, From: &from, To: f.to})
 		}
-		plan.Changes = append(all, Change{Component: ComposeComponent, From: &from, To: newCompose})
+		plan.Changes = all
 	}
 	return plan, nil
 }
 
-// checkStored makes sure a stored compose file is there and intact
-// before it's used (I6, S3).
-func (t *composeTarget) checkStored(r Release) error {
-	if r.Ref == "" {
-		return nil
+// wantedFile is a release file component's committed release, the one to
+// run, and whether that is a change.
+func wantedFile(committed, want Releases, component string) (cur, next Release, changed bool) {
+	if c, ok := committed[component]; ok {
+		cur = c.bare()
 	}
-	hash := hexOf(r.Ref)
-	data, err := os.ReadFile(composePath(t.a.cfg.StateDir, t.proj.Name, hash))
-	if err != nil {
-		return fmt.Errorf("compose file %s: %w", r.Label(), err)
+	if w, ok := want[component]; ok && !w.same(cur) {
+		return cur, w, true
 	}
-	if sha256Hex(data) != hash {
-		return fmt.Errorf("the stored compose file %s is corrupt", r.Label())
+	return cur, cur, false
+}
+
+// projectFor is the project as it runs the releases in rs: with their
+// compose file and spec ("" for the config's own), each checked to be
+// stored and intact before it's used.
+func (t *composeTarget) projectFor(rs Releases) (*Project, error) {
+	p := t.proj
+	dir, name := t.a.cfg.StateDir, t.proj.Name
+	if r := rs[SpecComponent]; r.Ref != "" {
+		data, err := specFiles.read(dir, name, r)
+		if err != nil {
+			return nil, err
+		}
+		s, err := ParseSpec(data)
+		if err != nil {
+			return nil, fmt.Errorf("the stored agent spec %s: %w", r.Label(), err)
+		}
+		p = p.withSpec(s)
+	} else if len(p.Services) == 0 {
+		return nil, fmt.Errorf("project %q has no services: in the agent config, and its release has no agent spec", name)
 	}
-	return nil
+	if r := rs[ComposeComponent]; r.Ref != "" {
+		if _, err := composeFiles.read(dir, name, r); err != nil {
+			return nil, err
+		}
+		q := *p
+		q.inUse = composeFiles.path(dir, name, hexOf(r.Ref))
+		p = &q
+	}
+	return p, nil
 }
 
 // repoDigest returns the repo@sha256:... docker recorded for ref's tag
@@ -227,11 +274,11 @@ func (t *composeTarget) repoDigest(ctx context.Context, svc *Service, ref string
 	return "", fmt.Errorf("docker recorded no digest for %s", ref)
 }
 
-// services lists the plan's compose services (the compose file aside).
+// services lists the plan's compose services (the release files aside).
 func services(p Plan) []string {
 	var out []string
 	for _, c := range p.Changes {
-		if c.Component != ComposeComponent {
+		if !releaseFileComponent(c.Component) {
 			out = append(out, c.Component)
 		}
 	}
@@ -244,14 +291,18 @@ func (t *composeTarget) Apply(ctx context.Context, p Plan) error {
 	return t.up(ctx, p.to(), services(p))
 }
 
-// Revert recreates them on their From releases and compose file. The
-// images are pulled again first: the old one may have been pruned.
+// Revert recreates them on their From releases, compose file and spec.
+// The images are pulled again first: the old one may have been pruned.
 func (t *composeTarget) Revert(ctx context.Context, p Plan) error {
 	rs, names := p.from(), services(p)
 	if len(names) == 0 {
 		return nil
 	}
-	if err := t.a.compose(ctx, t.withCompose(rs[ComposeComponent]), imageEnv(t.proj, rs), append([]string{"pull"}, names...)...); err != nil {
+	proj, err := t.projectFor(rs)
+	if err != nil {
+		return err
+	}
+	if err := t.a.compose(ctx, proj, imageEnv(proj, rs), append([]string{"pull"}, names...)...); err != nil {
 		return fmt.Errorf("pulling: %w", err)
 	}
 	return t.up(ctx, rs, names)
@@ -261,9 +312,13 @@ func (t *composeTarget) up(ctx context.Context, rs Releases, names []string) err
 	if len(names) == 0 {
 		return nil
 	}
+	proj, err := t.projectFor(rs)
+	if err != nil {
+		return err
+	}
 	// --no-deps: only the services that changed are recreated; stateful
 	// dependencies like a database are never cycled by a deploy.
-	if err := t.a.compose(ctx, t.withCompose(rs[ComposeComponent]), imageEnv(t.proj, rs), append([]string{"up", "-d", "--no-deps"}, names...)...); err != nil {
+	if err := t.a.compose(ctx, proj, imageEnv(proj, rs), append([]string{"up", "-d", "--no-deps"}, names...)...); err != nil {
 		return fmt.Errorf("starting: %w", err)
 	}
 	return nil
@@ -274,14 +329,18 @@ func (t *composeTarget) up(ctx context.Context, rs Releases, names []string) err
 func (t *composeTarget) Healthy(ctx context.Context, live Releases, names []string) error {
 	var svcs []string
 	for _, n := range names {
-		if n != ComposeComponent {
+		if !releaseFileComponent(n) {
 			svcs = append(svcs, n)
 		}
 	}
 	if len(svcs) == 0 {
 		return nil
 	}
-	return t.a.waitHealthy(ctx, t.withCompose(live[ComposeComponent]), imageEnv(t.proj, live), svcs)
+	proj, err := t.projectFor(live)
+	if err != nil {
+		return err
+	}
+	return t.a.waitHealthy(ctx, proj, imageEnv(proj, live), svcs)
 }
 
 // Abandon stops a pre_swap container an interrupted deploy left running:
@@ -293,41 +352,11 @@ func (t *composeTarget) Abandon(ctx context.Context, j *Journal) error {
 	return nil
 }
 
-// Prune deletes stored compose files (and stale temp files) other than
-// those kept.
+// Prune deletes stored compose files and specs (and stale temp files)
+// other than those kept.
 func (t *composeTarget) Prune(keep map[string][]Release) error {
-	dir := composeDir(t.a.cfg.StateDir, t.proj.Name)
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	kept := map[string]bool{}
-	for _, r := range keep[ComposeComponent] {
-		if r.Ref != "" {
-			kept[hexOf(r.Ref)+".yml"] = true
-		}
-	}
-	var errs error
-	for _, e := range entries {
-		if !kept[e.Name()] {
-			errs = errors.Join(errs, os.Remove(filepath.Join(dir, e.Name())))
-		}
-	}
-	return errs
-}
-
-// withCompose returns the project set up to run the given compose file
-// release ("" for the configured file).
-func (t *composeTarget) withCompose(r Release) *Project {
-	if r.Ref == "" {
-		return t.proj
-	}
-	p := *t.proj
-	p.inUse = composePath(t.a.cfg.StateDir, t.proj.Name, hexOf(r.Ref))
-	return &p
+	dir, name := t.a.cfg.StateDir, t.proj.Name
+	return errors.Join(composeFiles.prune(dir, name, keep[ComposeComponent]), specFiles.prune(dir, name, keep[SpecComponent]))
 }
 
 // imageEnv sets every service's image variable to its release in rs.
@@ -463,30 +492,6 @@ func (a *Agent) serviceReady(ctx context.Context, proj *Project, env []string, s
 		}
 	}
 	return ready, noHealthcheck, nil
-}
-
-func composeDir(stateDir, project string) string {
-	return filepath.Join(stateDir, project+".compose")
-}
-
-func composePath(stateDir, project, hash string) string {
-	return filepath.Join(composeDir(stateDir, project), hash+".yml")
-}
-
-// storeCompose saves a compose file sent with a deploy under its content
-// hash, durably, and returns the hash. Storing the same file twice is a
-// no-op.
-func storeCompose(stateDir, project string, data []byte) (string, error) {
-	hash := sha256Hex(data)
-	dir := composeDir(stateDir, project)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	path := composePath(stateDir, project, hash)
-	if existing, err := os.ReadFile(path); err == nil && sha256Hex(existing) == hash {
-		return hash, nil
-	}
-	return hash, writeFileAtomic(path, data, 0o600)
 }
 
 func sha256Hex(data []byte) string {
