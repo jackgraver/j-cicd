@@ -219,7 +219,7 @@ func cmdRollback(ctx context.Context, inv *invocation, _ *noOpts) error {
 		return err
 	}
 	if inv.plan.Plan {
-		plan, err := manager.PlanRollback(ctx, target, manager.Options{})
+		plan, err := manager.PlanRollback(ctx, st, target, manager.Options{})
 		if err != nil {
 			return inv.planFailed(err, target.Name)
 		}

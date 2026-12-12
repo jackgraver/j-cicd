@@ -102,7 +102,7 @@ can't be combined with `host`, `local`, `command`, `project`, `images`,
 deploy:
   run: npx wrangler deploy           # sh -c on this machine, in the release checkout
   dir: worker                        # optional, relative to the project dir
-  rollback: npx wrangler rollback    # optional: what `j-cicd rollback` runs (in the project dir on disk)
+  rollback: npx wrangler rollback    # optional: what `j-cicd rollback` runs (in a checkout of the release branch)
   timeout: 5m
   verify: [...]                      # as above
 ```
@@ -126,9 +126,14 @@ Design decisions behind it:
   and image pushes the command runs in the snapshot with the step
   environment, recorded with deploy host `command`. It is a deploy, not a
   step, so `check` and merge trials never run it. With no agent there is
-  no automatic rollback; `j-cicd rollback` runs `deploy.rollback` in the
-  project dir as it is on disk (the vendor CLI needs no release tree to
-  revert, and that's where it's installed), and refuses without one.
+  no automatic rollback; `j-cicd rollback` runs `deploy.rollback` in a
+  fresh snapshot of the release branch's tip, so it must install what it
+  needs (e.g. `npm ci && npx wrangler rollback`), and refuses without one.
+- **Rollback's config.** With `branch:`, `rollback` (and `rollback --plan`)
+  reads the config committed on the release branch's tip, checked out like
+  a run's, not the project dir's copy, which may be stale or missing. If
+  the branch can't be fetched it warns and falls back to the config on
+  disk, so an unreachable remote doesn't block an urgent rollback.
 - **Release branch.** With `branch:` a run never builds the directory as it
   is on disk: it fetches `<remote>/<branch>` (2 minute limit, no credential
   prompts; a failed fetch fails the run), checks the commit out as a

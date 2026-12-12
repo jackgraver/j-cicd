@@ -38,7 +38,7 @@ type Deploy struct {
 	// Dir is where Run runs, relative to the project dir.
 	Dir string `yaml:"dir,omitempty"`
 	// Rollback is the command `j-cicd rollback` runs for a command deploy,
-	// in the project dir as it is on disk. Unset, rollback refuses.
+	// in a checkout of the release branch's tip. Unset, rollback refuses.
 	Rollback string `yaml:"rollback,omitempty"`
 
 	// Host is the SSH destination: user@host, or an alias from

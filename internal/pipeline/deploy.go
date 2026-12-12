@@ -359,7 +359,7 @@ func (p *Pipeline) rollback(ctx context.Context, cfg *config.Config) error {
 }
 
 // commandRollback runs a command deploy's rollback: command, in the
-// project dir as it is on disk. Unlike the agent's rollback, running it
+// pipeline's directory (the manager's checkout of the release branch). Unlike the agent's rollback, running it
 // again undoes it only if the command itself works that way.
 func (p *Pipeline) commandRollback(ctx context.Context, cfg *config.Config) error {
 	d := cfg.Deploy

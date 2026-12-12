@@ -12,7 +12,6 @@ import (
 	"io"
 	"path/filepath"
 
-	"j-cicd/internal/config"
 	"j-cicd/internal/execx"
 	"j-cicd/internal/pipeline"
 	"j-cicd/internal/store"
@@ -139,7 +138,10 @@ func Run(ctx context.Context, st *store.Store, t Target, opts Options) (store.Ru
 // service the last deploy changed back on the release it replaced, and
 // health-checks it. It's recorded like a run (kind rollback) and holds the
 // project's lock, so it can't interleave with a build of the same project.
-// The deploy: section comes from the project's config as it is on disk.
+// With a release branch:, the deploy: section comes from the config
+// committed on its tip, checked out like a run's (a command deploy's
+// rollback: runs in that checkout); if the branch can't be checked out, or
+// without branch:, from the config on disk.
 func Rollback(ctx context.Context, st *store.Store, t Target, opts Options) (store.Run, error) {
 	unlock, err := lock(st, t)
 	if err != nil {
@@ -147,21 +149,29 @@ func Rollback(ctx context.Context, st *store.Store, t Target, opts Options) (sto
 	}
 	defer unlock()
 
-	dir, configPath, err := absPaths(t)
+	src, err := resolveBuild(ctx, t, Options{})
 	if err != nil {
 		return store.Run{}, err
 	}
 	return record(ctx, st, store.Run{
 		Project: t.Name,
 		Kind:    store.KindRollback,
-		Dir:     dir,
-		Config:  configPath,
+		Dir:     src.dir,
+		Config:  src.configPath,
 	}, opts, fmt.Sprintf("rolling back %q's last deploy", t.Name), func(env *runEnv) error {
-		cfg, err := config.Load(configPath, "")
-		if err != nil {
-			return &ConfigError{Err: err}
+		if src.relErr != nil && src.cfgErr == nil {
+			// A rollback is for when things are already wrong: an
+			// unreachable remote shouldn't also block it.
+			env.warnf("can't check out the release branch (%v); rolling back with the config on disk", src.relErr)
+			src.rel = nil
 		}
-		p := pipeline.New(dir, pipeline.Options{RequestID: env.run.ID, Runner: runnerFor(opts, env.out, stepEnv(cfg.Name, "")...), Logger: env.log, Progress: env.stages, Stages: env.tracker, Detail: env.detail})
+		prep, err := prepare(ctx, src, snapshotDir(st.Root(), t.Name), env)
+		if err != nil {
+			return err
+		}
+		defer prep.cleanup()
+		cfg := prep.cfg
+		p := pipeline.New(prep.dir, pipeline.Options{RequestID: env.run.ID, Runner: runnerFor(opts, env.out, stepEnv(cfg.Name, "")...), Logger: env.log, Progress: env.stages, Stages: env.tracker, Detail: env.detail})
 		err = p.Rollback(ctx, cfg)
 		recordAgent(env.run, p.AgentResult(), err, cfg.Deploy)
 		if err != nil {
