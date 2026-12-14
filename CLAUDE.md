@@ -250,6 +250,10 @@ Everything lives under one root: `$J_CICD_HOME`, else
 - `locks/<project>.lock` — `flock`ed for the whole run, so only one run per
   project executes at a time, across every j-cicd process. The kernel
   releases it however the process dies.
+- `locks/<project>.merge.lock` — held by a `merge` from its trial until
+  GitHub has merged (not through `--deploy`); another merge of the project
+  polls it every second, so merges land one at a time. It holds the
+  holder's run id and PR for the waiter's log.
 - `launcher.log` — stderr of background runs started from the dashboard.
 
 A run records the PID of the process executing it. A `running` record whose
@@ -396,7 +400,7 @@ leaves builds running, and CLI-started runs show up in it too.
     plan, `rollbackplan.go` is `rollback --plan`, `merge.go` and
     `mergeplan.go` are `merge` and its plan (PR checks through
     `internal/github`, a trial merge in a throwaway worktree, `gh pr merge
-    --match-head-commit`, no lock), `background.go` is `Launch` (detached
+    --match-head-commit`, the merge lock), `background.go` is `Launch` (detached
     background run) and `Cancel`.
   - Structured failures: `pipeline.StageError`/`StageTracker` record
     stages, `failureOf` in `record.go` turns an error into the run's

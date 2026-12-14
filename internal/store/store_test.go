@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -233,5 +234,51 @@ func TestLockProjectIsExclusive(t *testing.T) {
 		t.Errorf("lock not released: %v", err)
 	} else {
 		again()
+	}
+}
+
+// A second merge lock waits for the first, told who holds it, and gives
+// up when its context ends.
+func TestLockMergeWaitsForTheHolder(t *testing.T) {
+	st := openTemp(t)
+	mergeLockPoll = 10 * time.Millisecond
+	t.Cleanup(func() { mergeLockPoll = time.Second })
+
+	unlock, err := st.LockMerge(context.Background(), "app", "run a (PR #1)", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	var told []string
+	if _, err := st.LockMerge(ctx, "app", "run b (PR #2)", func(h string) { told = append(told, h) }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want the context's deadline", err)
+	}
+	if len(told) != 1 || told[0] != "run a (PR #1)" {
+		t.Errorf("waiting told %q, want the holder once", told)
+	}
+	other, err := st.LockMerge(context.Background(), "other", "run c", nil)
+	if err != nil {
+		t.Fatalf("unrelated project blocked: %v", err)
+	}
+	other()
+
+	got := make(chan error)
+	go func() {
+		unlock, err := st.LockMerge(context.Background(), "app", "run b (PR #2)", nil)
+		if err == nil {
+			unlock()
+		}
+		got <- err
+	}()
+	time.Sleep(30 * time.Millisecond)
+	unlock()
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Errorf("after release: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiter didn't get the lock after it was released")
 	}
 }

@@ -211,15 +211,19 @@ every merge. It:
    conflicting, from a fork (its steps would run someone else's code on this
    machine), or aimed at a branch other than the config's `branch:` (the
    repository's default branch when there is no `branch:`);
-2. fetches the PR's head and its base branch from the project's GitHub
+2. waits, in stage `merge queue`, while another `merge` of the same project
+   runs on this machine (the log names it), so merges from several sessions
+   land one at a time instead of racing; a `--deploy` after a merge isn't
+   part of the wait, and Ctrl-C or `cancel` stop the waiting;
+3. fetches the PR's head and its base branch from the project's GitHub
    remote and merges them in a throwaway checkout (stage `merge trial`); the
    project directory and its branches are never touched, so don't pull
    first;
-3. runs the merged config's `steps:` in the merged tree, like `check` (no
+4. runs the merged config's `steps:` in the merged tree, like `check` (no
    `steps:` fails the trial: there would be nothing to test);
-4. if they pass and the base branch hasn't moved, has GitHub merge the PR,
+5. if they pass and the base branch hasn't moved, has GitHub merge the PR,
    pinned to the tested head commit (stage `merge github`). If the base
-   moved (another merge landed meanwhile), that `merge github` stage fails
+   moved (a merge from elsewhere landed meanwhile), that `merge github` stage fails
    and the trial and steps run once more on the new base, merging if they
    pass; a conflict with it fails the trial. A base that moves again, or a
    push to the PR, fails with nothing merged: run it again.

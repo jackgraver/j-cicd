@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"j-cicd/internal/github"
 	"j-cicd/internal/pipeline"
@@ -432,5 +433,88 @@ func TestCheckMergeDeploy(t *testing.T) {
 	write(t, target.ConfigPath, strings.Replace(remoteConfig, "remote: origin", "remote: none", 1)+withDeploy)
 	if err := CheckMergeDeploy(context.Background(), target); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "local branch") {
 		t.Errorf("remote: none: err = %v", err)
+	}
+}
+
+// waitForStage waits until project's newest run has a running stage named
+// kind and name.
+func waitForStage(t *testing.T, st *store.Store, project, stage string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if runs, _ := st.Runs(project, 1); len(runs) == 1 && strings.Contains(stageList(runs[0]), stage+":running") {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("no run reached stage %s", stage)
+}
+
+// A merge waits while another holds the project's merge lock, then tests on
+// the base that merge left, without a retry.
+func TestMergeWaitsForTheMergeAhead(t *testing.T) {
+	st, target, origin, _ := remoteRepo(t)
+	gh := &fakeGitHub{pr: openPR(t, origin, 5, nil)}
+	rr := &prRunner{}
+	ahead, err := st.LockMerge(context.Background(), target.Name, "run ahead (PR #4)", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type result struct {
+		run store.Run
+		err error
+	}
+	done := make(chan result)
+	go func() {
+		run, err := Merge(context.Background(), st, target, 5, github.MethodMerge, Options{Runner: rr, GitHub: gh})
+		done <- result{run, err}
+	}()
+	waitForStage(t, st, target.Name, "merge queue")
+	pushToMain(t, origin, "landed.txt") // the merge ahead lands
+	ahead()
+
+	res := <-done
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	if want := "merge queue:ok, merge trial:ok, step test:ok, merge github:ok"; stageList(res.run) != want {
+		t.Errorf("stages = %s, want %s", stageList(res.run), want)
+	}
+	if len(rr.calls) != 1 || !strings.Contains(strings.Join(rr.calls[0].files, " "), "landed.txt") {
+		t.Errorf("steps ran %+v, want once, on the main that has landed.txt", rr.calls)
+	}
+	if now := gitT(t, origin, "rev-parse", "main"); res.run.PR.BaseCommit != now || !res.run.PR.Merged {
+		t.Errorf("pr = %+v, want merged on %s", res.run.PR, now)
+	}
+	log, _ := os.ReadFile(filepath.Join(st.Root(), "runs", res.run.ID, "output.log"))
+	if !strings.Contains(string(log), "waiting for run ahead (PR #4)") {
+		t.Errorf("log doesn't name the merge it waited for:\n%s", log)
+	}
+}
+
+// Cancelling a merge while it waits records it cancelled, with nothing run.
+func TestMergeCancelledWhileQueued(t *testing.T) {
+	st, target, origin, _ := remoteRepo(t)
+	gh := &fakeGitHub{pr: openPR(t, origin, 5, nil)}
+	rr := &prRunner{}
+	ahead, err := st.LockMerge(context.Background(), target.Name, "run ahead (PR #4)", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ahead()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan store.Run)
+	go func() {
+		run, _ := Merge(ctx, st, target, 5, github.MethodMerge, Options{Runner: rr, GitHub: gh})
+		done <- run
+	}()
+	waitForStage(t, st, target.Name, "merge queue")
+	cancel()
+
+	run := <-done
+	if run.Status != store.StatusCancelled || len(rr.calls) != 0 || len(gh.merges) != 0 {
+		t.Errorf("run %s, steps %d, merges %v: want cancelled with nothing run", run.Status, len(rr.calls), gh.merges)
 	}
 }

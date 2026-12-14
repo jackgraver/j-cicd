@@ -30,6 +30,7 @@ var ErrRefused = errors.New("refused")
 
 // Merge stage names.
 const (
+	mergeStageQueue  = "queue"
 	mergeStageTrial  = "trial"
 	mergeStageGitHub = "github"
 )
@@ -43,6 +44,8 @@ const (
 // the PR's head at the commit tested (gh's --match-head-commit). A base
 // that moved is fetched and tested again, up to maxBaseRetries times. The
 // project directory, its checkout and local branches are never touched.
+// Merges of one project run one at a time (see lockMerge); a deploy after
+// the merge isn't part of it.
 //
 // Problems with the PR itself (closed, draft, from a fork, conflicting,
 // aimed at a branch other than the one the project releases) are refused
@@ -70,6 +73,11 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 		PR: &store.RunPR{Number: number, Title: pr.Title, URL: pr.URL, Base: pr.BaseRefName,
 			BaseCommit: base, Head: head, Method: method},
 	}, opts, what, func(env *runEnv) error {
+		unlock, err := lockMerge(ctx, st, t.Name, m, env)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 		for retries := 0; ; retries++ {
 			err := tryMerge(ctx, st, t.Name, m, method, opts, env)
 			var moved *baseMovedError
@@ -88,6 +96,40 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 	})
 }
 
+// lockMerge takes the project's merge lock, waiting (as stage "merge
+// queue") while another merge holds it, so that merges made here land one
+// at a time instead of each finding the base moved under it. A merge that
+// waited fetches the base again: the one ahead of it has likely moved it.
+func lockMerge(ctx context.Context, st *store.Store, project string, m *mergeSetup, env *runEnv) (unlock func(), err error) {
+	holder := fmt.Sprintf("run %s (PR #%d)", env.run.ID, m.pr.Number)
+	waited := false
+	unlock, err = st.LockMerge(ctx, project, holder, func(other string) {
+		waited = true
+		if other == "" {
+			other = "another merge"
+		}
+		env.tracker.Begin(pipeline.KindMerge, mergeStageQueue)
+		env.log.Printf("waiting for %s of %s to finish", other, project)
+		if env.progress != nil {
+			fmt.Fprintf(env.progress, "waiting for %s to finish\n", other)
+		}
+	})
+	if waited {
+		env.tracker.End(err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if waited {
+		if err := fetchBase(ctx, m); err != nil {
+			unlock()
+			return nil, err
+		}
+		env.run.PR.BaseCommit = m.base
+	}
+	return unlock, nil
+}
+
 // maxBaseRetries is how many times a merge is tested again when its base
 // branch moved while its steps ran.
 const maxBaseRetries = 1
@@ -96,8 +138,8 @@ const maxBaseRetries = 1
 // merged config's steps there, and, if they pass, merges the PR on GitHub.
 // A base branch that moved meanwhile is a *baseMovedError.
 func tryMerge(ctx context.Context, st *store.Store, project string, m *mergeSetup, method string, opts Options, env *runEnv) error {
-	// Steps write build output into the checkout, and merges hold no
-	// lock, so the checkout is unique to this run.
+	// Steps write build output into the checkout, so it is unique to this
+	// run.
 	snapDir := filepath.Join(st.Root(), "snapshots", fmt.Sprintf("%s-merge-%d-%d", project, os.Getpid(), time.Now().UnixNano()))
 
 	env.tracker.Begin(pipeline.KindMerge, mergeStageTrial)
