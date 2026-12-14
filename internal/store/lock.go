@@ -32,14 +32,13 @@ func (s *Store) LockProject(project string) (unlock func(), err error) {
 	return func() { f.Close() }, nil
 }
 
-// mergeLockPoll is how often a waiting LockMerge tries the lock again.
 var mergeLockPoll = time.Second
 
 // LockMerge takes the lock that lets one merge of project run at a time,
-// waiting while another process holds it, until ctx ends. holder says who
-// takes it (a run and its PR) and is kept in the lock file; if the lock is
-// busy, waiting is called once with the current holder's, before waiting.
-// The returned func releases it.
+// waiting until ctx ends while another process holds it. holder labels the
+// taker and is written into the lock file; if the lock is busy, waiting is
+// called once, with the current holder's label. The returned func releases
+// it.
 func (s *Store) LockMerge(ctx context.Context, project, holder string, waiting func(holder string)) (unlock func(), err error) {
 	dir := filepath.Join(s.root, "locks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -60,7 +59,7 @@ func (s *Store) LockMerge(ctx context.Context, project, holder string, waiting f
 			return nil, err
 		}
 		if !told && waiting != nil {
-			// The holder may be between truncating and writing it.
+			// Empty if the holder is between truncating and writing it.
 			b, _ := os.ReadFile(path)
 			waiting(strings.TrimSpace(string(b)))
 		}

@@ -20,7 +20,6 @@ import (
 type PullRequests interface {
 	View(ctx context.Context, number int) (github.PR, error)
 	Merge(ctx context.Context, number int, method, headSHA string) error
-	// DefaultBranch is the repository's default branch.
 	DefaultBranch(ctx context.Context) (string, error)
 }
 
@@ -28,7 +27,6 @@ type PullRequests interface {
 // PR, one aimed at another branch. Fix what the message names.
 var ErrRefused = errors.New("refused")
 
-// Merge stage names.
 const (
 	mergeStageQueue  = "queue"
 	mergeStageTrial  = "trial"
@@ -44,8 +42,8 @@ const (
 // the PR's head at the commit tested (gh's --match-head-commit). A base
 // that moved is fetched and tested again, up to maxBaseRetries times. The
 // project directory, its checkout and local branches are never touched.
-// Merges of one project run one at a time (see lockMerge); a deploy after
-// the merge isn't part of it.
+// Merges of one project run one at a time (see waitForMergeTurn); a
+// deploy after the merge isn't part of it.
 //
 // Problems with the PR itself (closed, draft, from a fork, conflicting,
 // aimed at a branch other than the one the project releases) are refused
@@ -73,7 +71,7 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 		PR: &store.RunPR{Number: number, Title: pr.Title, URL: pr.URL, Base: pr.BaseRefName,
 			BaseCommit: base, Head: head, Method: method},
 	}, opts, what, func(env *runEnv) error {
-		unlock, err := lockMerge(ctx, st, t.Name, m, env)
+		unlock, err := waitForMergeTurn(ctx, st, t.Name, m, env)
 		if err != nil {
 			return err
 		}
@@ -84,8 +82,9 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 			if !errors.As(err, &moved) || retries == maxBaseRetries {
 				return err
 			}
-			// Another merge landed meanwhile; a conflict with it fails the
-			// retried trial like any other.
+			// A merge from outside the queue (another machine, the GitHub
+			// UI) landed meanwhile; a conflict with it fails the retried
+			// trial like any other.
 			env.tracker.ClearFailure()
 			env.log.Printf("testing PR #%d again on %s/%s at %s (retry %d of %d)", number, remote, pr.BaseRefName, short(moved.now), retries+1, maxBaseRetries)
 			if err := fetchBase(ctx, m); err != nil {
@@ -96,11 +95,11 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 	})
 }
 
-// lockMerge takes the project's merge lock, waiting (as stage "merge
-// queue") while another merge holds it, so that merges made here land one
+// waitForMergeTurn takes the project's merge lock, waiting (as stage
+// "merge queue") while another merge holds it, so merges made here land one
 // at a time instead of each finding the base moved under it. A merge that
 // waited fetches the base again: the one ahead of it has likely moved it.
-func lockMerge(ctx context.Context, st *store.Store, project string, m *mergeSetup, env *runEnv) (unlock func(), err error) {
+func waitForMergeTurn(ctx context.Context, st *store.Store, project string, m *mergeSetup, env *runEnv) (unlock func(), err error) {
 	holder := fmt.Sprintf("run %s (PR #%d)", env.run.ID, m.pr.Number)
 	waited := false
 	unlock, err = st.LockMerge(ctx, project, holder, func(other string) {
@@ -157,7 +156,6 @@ func tryMerge(ctx context.Context, st *store.Store, project string, m *mergeSetu
 	defer prep.cleanup()
 
 	opts.StepsOnly = true
-	// The steps' stages follow the trial's on the run's one tracker.
 	if err := execute(ctx, prep, opts, env); err != nil {
 		return err
 	}
@@ -289,7 +287,6 @@ func mergeable(pr github.PR, wantBase string, fromConfig bool) error {
 	case pr.IsDraft:
 		return fmt.Errorf("%w: PR #%d is a draft: mark it ready for review first", ErrRefused, pr.Number)
 	case pr.IsCrossRepository:
-		// Its steps would run on this machine: someone else's code.
 		from := "a fork"
 		if owner := pr.ForkOwner(); owner != "" {
 			from = owner + "'s fork"
