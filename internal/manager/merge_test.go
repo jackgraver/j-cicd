@@ -436,8 +436,8 @@ func TestCheckMergeDeploy(t *testing.T) {
 	}
 }
 
-// waitForStage waits until project's newest run has a running stage named
-// kind and name.
+// waitForStage waits until project's newest run has stage ("kind name")
+// running.
 func waitForStage(t *testing.T, st *store.Store, project, stage string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
