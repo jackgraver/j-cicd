@@ -296,27 +296,22 @@ leaves builds running, and CLI-started runs show up in it too.
     `flag:` tags (plus `Validate` where flags interact) and a run function,
     every `--plan` (`showPlan`), and the reporting of a finished run.
     `merge.go` is `merge`; `guide.go` is `guide` and generates the guide's
-    command reference from the table; `jsonout.go` reads `-o` out of
-    arguments that didn't parse (the objects themselves are
-    `internal/report`).
+    command reference from the table. The JSON objects are
+    `internal/report`.
 - `cmd/j-cicd-agent/` — `package main` for the VPS agent, same
   `main.go`/`app.go`/`commands.go` split, the same "only `app.go` exits"
   rule (so the deploy lock is always released) and the same kind of command
   table (`table.go`: its commands, the shared `--config` and the
   invocation that resolves it against `$J_CICD_AGENT_CONFIG`).
-- `internal/cli/` — what both binaries share at the command boundary,
-  generic over each binary's invocation type: the command table
-  (`command.go`: `Command`, `NewCommand`, `Table` — an ordered slice plus
-  a name/alias index that refuses duplicates), `BindFlags` (`flags.go`:
-  reflection over an options struct's `flag:"name,alias" help:"..."
-  value:"..."` tags; bool, string and int, the field's preset value as the
-  default), the dispatcher (`dispatch.go`: `App` — look up, bind shared and
-  own flags, parse with flags on either side of positionals, check the
-  positional count, the shared `App.Validate` and the command's `Validate`, run; `-h` to stdout with exit 0, usage
-  errors as exit 2 with a `UsageFailed` hook, did-you-mean), the help
-  generated from the table (`help.go`), the version fallback, and the
-  exit codes with `ExitError`/`UsageError`/`ExitCode` (`exit.go`). It
-  writes only to the writers it's given.
+- [j-cli](https://github.com/jackgraver/j-cli) (a module, not in this repo) —
+  what both binaries share at the command boundary: the command table,
+  flags from tagged option structs, dispatch, help, exit codes and the
+  version fallback. Its README has the rules; a gap is fixed there and
+  tagged, with no `replace` in `go.mod`. `app.go` calls `App.Dispatch`, not
+  `App.Main`, and each binary has its own `App.Context`: `cli.SignalContext`
+  would exit 130/143 on a signal, and the agent has to ignore SIGHUP and
+  SIGPIPE so a deploy survives a dropped ssh connection. A test in each
+  binary calls `App.Check`.
 - `internal/execx/` — running external commands: the `CommandRunner` /
   `InputRunner` seam plus the real `exec`-based `ExecRunner`, and
   `WithOutput` (`OutputRunner`), which gives one stage's commands an

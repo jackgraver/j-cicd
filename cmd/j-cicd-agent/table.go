@@ -5,8 +5,8 @@ import (
 	"io"
 	"os"
 
+	cli "github.com/jackgraver/j-cli"
 	"j-cicd/internal/agent"
-	"j-cicd/internal/cli"
 )
 
 // The help's sections, in order.

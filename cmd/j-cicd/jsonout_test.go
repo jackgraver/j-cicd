@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"j-cicd/internal/cli"
+	cli "github.com/jackgraver/j-cli"
 )
 
 // captureStdout runs fn and returns what it wrote to stdout.
@@ -111,20 +111,6 @@ func TestJSONSuccessHasNoFailureOrNext(t *testing.T) {
 	}
 	if stages, _ := obj["stages"].([]any); len(stages) != 1 {
 		t.Errorf("stages = %v", obj["stages"])
-	}
-}
-
-func TestFlagValue(t *testing.T) {
-	for args, want := range map[string]string{
-		"build -o json": "json", "build --o json": "json", "build -o=brief": "brief",
-		"build -o=json x": "json", "build --output brief": "", "build x": "",
-		// The last one wins, as with the flag package.
-		"build -o json --nope -o brief": "brief", "build -ox json": "", "build o json": "",
-		"build -o": "",
-	} {
-		if got := flagValue(strings.Fields(args), "o"); got != want {
-			t.Errorf("flagValue(%q) = %q, want %q", args, got, want)
-		}
 	}
 }
 

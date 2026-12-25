@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
+	cli "github.com/jackgraver/j-cli"
 	"j-cicd/internal/agent"
-	"j-cicd/internal/cli"
 	"j-cicd/internal/config"
 	"j-cicd/internal/execx"
 	"j-cicd/internal/protocol"

@@ -5,7 +5,7 @@ import (
 	"log"
 	"os"
 
-	"j-cicd/internal/cli"
+	cli "github.com/jackgraver/j-cli"
 )
 
 // appStart handles application bootstrap: it dispatches args into the

@@ -6,21 +6,22 @@ import (
 	"strings"
 	"testing"
 
-	"j-cicd/internal/cli"
+	cli "github.com/jackgraver/j-cli"
 )
 
-// The table builds: no command or alias is named twice, every group is
-// listed, every command was made with newCommand.
-func TestCommandTableBuilds(t *testing.T) {
-	if _, err := newApp(io.Discard, io.Discard); err != nil {
+// Check finds options that can't be bound, which otherwise only fail when
+// someone runs that command.
+func TestAppChecks(t *testing.T) {
+	app, err := newApp(io.Discard, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Check(); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// Binding every command's flags, its own and the shared ones, catches an
-// option field of a type BindFlags can't bind, or a flag name used twice,
-// in go test rather than the first time someone runs the command.
-func TestEveryCommandBindsItsFlags(t *testing.T) {
+func TestHelpDescribesEveryFlag(t *testing.T) {
 	app, err := newApp(io.Discard, io.Discard)
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +101,7 @@ func TestUnknownCommandSuggests(t *testing.T) {
 
 // A usage mistake on a command with --json is one JSON object on stdout,
 // whether the parse failed (and --json came after the bad flag, so the
-// flag package never set it), the positionals were wrong, or the options
+// parser never reached it), the positionals were wrong, or the options
 // didn't validate.
 func TestUsageErrorsAreJSONWithJSON(t *testing.T) {
 	for _, args := range [][]string{

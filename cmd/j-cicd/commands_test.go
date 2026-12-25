@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"j-cicd/internal/cli"
+	cli "github.com/jackgraver/j-cli"
 )
 
 func TestParseBuildArgs(t *testing.T) {
