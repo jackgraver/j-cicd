@@ -111,11 +111,17 @@ type RunStage struct {
 	// preflight or rollback.
 	Kind string `json:"kind"`
 	// Status is ok, failed or running.
-	Status  string  `json:"status"`
-	Seconds float64 `json:"seconds"`
+	Status string `json:"status"`
+	// StartedAt is when the stage began. It is missing (zero) in records
+	// from before it was kept.
+	StartedAt time.Time `json:"started_at,omitzero"`
+	Seconds   float64   `json:"seconds"`
 	// ExitCode is the failing command's exit status, when it had one.
 	ExitCode *int `json:"exit_code,omitempty"`
 	TimedOut bool `json:"timed_out,omitempty"`
+	// Group is the step's group: in the config; steps that share one ran in
+	// parallel.
+	Group string `json:"group,omitempty"`
 	// ReuseKey identifies a step with reuse: on the run's tree; a passed
 	// stage with one is a pass a later run can reuse.
 	ReuseKey string `json:"reuse_key,omitempty"`

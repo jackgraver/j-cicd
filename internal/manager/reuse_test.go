@@ -95,6 +95,9 @@ func TestMergeTrialPassIsReusedByTheRelease(t *testing.T) {
 	if e2e := stepStage(t, run, "e2e"); e2e.ReusedFrom != merge.ID || e2e.Status != pipeline.StageOK || e2e.ReuseKey != trial.ReuseKey {
 		t.Errorf("release e2e = %+v, want reused from %s", e2e, merge.ID)
 	}
+	if e2e := stepStage(t, run, "e2e"); e2e.StartedAt.Before(run.StartedAt) || e2e.StartedAt.After(run.FinishedAt) {
+		t.Errorf("reused step started at %s, want within the run", e2e.StartedAt)
+	}
 	if ran(rr, "make e2e") != 0 || ran(rr, "make stamp") != 1 {
 		t.Errorf("commands = %+v, want stamp only", rr.calls)
 	}

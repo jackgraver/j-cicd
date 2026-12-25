@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"j-cicd/internal/config"
 )
 
 // Stage kinds, as recorded in a run and reported to agents. A stage with
@@ -44,6 +46,9 @@ type StageResult struct {
 	// didn't fail on one (it passed, timed out, or failed some other way).
 	ExitCode int
 	TimedOut bool
+	// Group is the step's group:, "" for a step without one and for
+	// stages that aren't steps.
+	Group string
 	// ReuseKey identifies a step that may be reused (see StepReuse): a
 	// passed stage with one is a pass a later run can reuse.
 	ReuseKey string
@@ -145,22 +150,38 @@ func (t *StageTracker) Stages() []StageResult {
 // Begin starts a new sequential stage, closing the previous sequential one
 // as passed (never a concurrent stage). Whatever fails next is attributed
 // to it until another begins.
-func (t *StageTracker) Begin(kind, name string) {
+func (t *StageTracker) Begin(kind, name string) { t.begin(newStage(kind, name)) }
+
+func (t *StageTracker) begin(s StageResult) {
 	t.hooks.Lock()
 	defer t.hooks.Unlock()
 	held := t.endSequential(nil)
 	t.mu.Lock()
-	t.stages = append(t.stages, newStage(kind, name))
+	t.add(s)
 	t.seq, t.seqSet = len(t.stages)-1, true
 	t.mu.Unlock()
 	t.deliver(held)
 	if t.OnBegin != nil {
-		t.OnBegin(kind, name, false)
+		t.OnBegin(s.Kind, s.Name, false)
 	}
 }
 
 func newStage(kind, name string) StageResult {
-	return StageResult{Name: name, Kind: kind, Status: StageRunning, Started: time.Now(), ExitCode: -1}
+	return StageResult{Name: name, Kind: kind, Status: StageRunning, ExitCode: -1}
+}
+
+// newStepStage is step's stage. It has the step's group and reuse from the
+// start, so they are in what OnBegin saves.
+func newStepStage(step *config.Step, r StepReuse) StageResult {
+	s := newStage(KindStep, step.Name)
+	s.Group, s.ReuseKey, s.ReusedFrom = step.Group, r.Key, r.From
+	return s
+}
+
+// add appends s, started now. The caller holds mu.
+func (t *StageTracker) add(s StageResult) {
+	s.Started = time.Now()
+	t.stages = append(t.stages, s)
 }
 
 func (t *StageTracker) hook(fn func()) {
@@ -267,14 +288,16 @@ type Stage struct {
 
 // Start begins a stage that runs alongside others: it closes no other
 // stage, and other stages don't close it. End it with its End.
-func (t *StageTracker) Start(kind, name string) *Stage {
+func (t *StageTracker) Start(kind, name string) *Stage { return t.start(newStage(kind, name)) }
+
+func (t *StageTracker) start(r StageResult) *Stage {
 	t.mu.Lock()
-	t.stages = append(t.stages, newStage(kind, name))
-	s := &Stage{t: t, i: len(t.stages) - 1, kind: kind, name: name}
+	t.add(r)
+	s := &Stage{t: t, i: len(t.stages) - 1, kind: r.Kind, name: r.Name}
 	t.mu.Unlock()
 	t.hook(func() {
 		if t.OnBegin != nil {
-			t.OnBegin(kind, name, true)
+			t.OnBegin(r.Kind, r.Name, true)
 		}
 	})
 	return s
@@ -330,21 +353,6 @@ func (s *Stage) End(err error) bool {
 	t.mu.Unlock()
 	t.deliver([]StageEnd{e})
 	return first
-}
-
-// markSequential records a step's reuse on the running sequential stage.
-func (t *StageTracker) markSequential(r StepReuse) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.seqSet {
-		t.stages[t.seq].ReuseKey, t.stages[t.seq].ReusedFrom = r.Key, r.From
-	}
-}
-
-func (s *Stage) mark(r StepReuse) {
-	s.t.mu.Lock()
-	defer s.t.mu.Unlock()
-	s.t.stages[s.i].ReuseKey, s.t.stages[s.i].ReusedFrom = r.Key, r.From
 }
 
 func (p *Pipeline) stage(kind, name string) { p.opts.Stages.Begin(kind, name) }

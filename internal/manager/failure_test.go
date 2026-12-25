@@ -107,7 +107,10 @@ func TestStagesAreSavedWhileTheRunIsGoing(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(midRun) != 2 || midRun[0].Status != "ok" || midRun[1].Name != "test" || midRun[1].Status != "running" {
-		t.Errorf("stages mid-run = %+v, want build ok then test running", midRun)
+		t.Fatalf("stages mid-run = %+v, want build ok then test running", midRun)
+	}
+	if midRun[1].StartedAt.IsZero() {
+		t.Error("the running stage has no start time")
 	}
 	runs, _ := st.Runs(target.Name, 1)
 	if got := runs[0].Stages; len(got) != 2 || got[1].Status != "ok" {
