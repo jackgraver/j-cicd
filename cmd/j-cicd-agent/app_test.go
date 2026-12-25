@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	cli "github.com/jackgraver/j-cli"
 	"j-cicd/internal/agent"
-	"j-cicd/internal/cli"
 )
 
 func TestAppStartExitCodes(t *testing.T) {
@@ -144,9 +144,18 @@ func parse(t *testing.T, args ...string) *invocation {
 	return inv
 }
 
-// Every command's flags bind (an unsupported option type fails here, not
-// on the VPS), and every flag is in its -h, which goes to stdout.
-func TestEveryCommandBindsItsFlags(t *testing.T) {
+// Check finds options that can't be bound here rather than on the VPS.
+func TestAppChecks(t *testing.T) {
+	app, err := newApp(io.Discard, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Check(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHelpDescribesEveryFlag(t *testing.T) {
 	var out bytes.Buffer
 	app, err := newApp(&out, io.Discard)
 	if err != nil {

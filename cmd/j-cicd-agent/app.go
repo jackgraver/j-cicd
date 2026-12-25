@@ -5,7 +5,7 @@ import (
 	"log"
 	"os"
 
-	"j-cicd/internal/cli"
+	cli "github.com/jackgraver/j-cli"
 )
 
 // appStart dispatches args to a subcommand and returns the exit code. It

@@ -7,7 +7,8 @@ import (
 	"io"
 	"os"
 
-	"j-cicd/internal/cli"
+	cli "github.com/jackgraver/j-cli"
+	"github.com/jackgraver/j-cli/flags"
 	"j-cicd/internal/report"
 	"j-cicd/internal/store"
 )
@@ -104,14 +105,14 @@ func (inv *invocation) validate() error {
 // usageFailed is the dispatcher's App.UsageFailed: a command that takes
 // the output flags prints a usage mistake as a JSON error object too,
 // with -o json or -o brief.
-// If the flags didn't parse, the shared ones may be only partly set (the
-// flag package stops at the bad one), so the raw arguments decide.
+// If the flags didn't parse, the shared ones may be only partly set
+// (parsing stops at the bad one), so the raw arguments decide.
 func (inv *invocation) usageFailed(args []string, parsed bool, err error) {
 	if inv.shared&sharedOutput == 0 {
 		return
 	}
 	if !parsed {
-		inv.output.Output = flagValue(args, "o")
+		inv.output.Output = flags.Scan(nil, args, 0)["o"]
 	}
 	_ = inv.fail(err, "")
 }

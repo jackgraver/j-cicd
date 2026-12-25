@@ -272,6 +272,10 @@ plan has a problem; 2 usage error; 3 the config could not be loaded. Behind
 a pipe (`| tail`) `$?` is the pipe's: use `set -o pipefail`, or read
 `exit_code` from `-o json`.
 
+Flags go after the command, before or after its arguments. `--` ends them:
+everything after it is an argument, so `build -- app --push` is a usage
+error rather than a push.
+
 ## When a run fails
 
 Read the `-o json` (or `-o brief`) object before the logs:

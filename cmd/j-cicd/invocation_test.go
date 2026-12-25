@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"j-cicd/internal/cli"
+	cli "github.com/jackgraver/j-cli"
 )
 
 func testInvocation(out outputFlags) (*invocation, *bytes.Buffer, *bytes.Buffer) {
@@ -74,12 +74,15 @@ func TestUsageFailedPrintsJSONForOutputCommands(t *testing.T) {
 		parsed bool
 		json   bool
 	}{
-		// The flag package stops at --nope, so -o after it is
+		// Parsing stops at --nope, so -o after it is
 		// unparsed; the raw arguments still ask for JSON.
 		{sharedOutput, []string{"--nope", "-o", "json"}, false, true},
 		{sharedOutput, []string{"--nope", "-o=brief"}, false, true},
 		{sharedOutput, []string{"--nope", "-o", "text"}, false, false},
 		{sharedOutput, []string{"--nope"}, false, false},
+		{sharedOutput, []string{"-o", "json", "--nope", "-o", "text"}, false, false},
+		// After --, -o is an argument.
+		{sharedOutput, []string{"--nope", "--", "-o", "json"}, false, false},
 		// A command with its own -o (list, history) keeps plain errors.
 		{0, []string{"--nope", "-o", "json"}, false, false},
 	}

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"j-cicd/internal/cli"
+	cli "github.com/jackgraver/j-cli"
 	"j-cicd/internal/store"
 )
 

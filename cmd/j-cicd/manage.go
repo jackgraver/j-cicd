@@ -13,7 +13,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"j-cicd/internal/cli"
+	cli "github.com/jackgraver/j-cli"
 	"j-cicd/internal/config"
 	"j-cicd/internal/display"
 	"j-cicd/internal/manager"
