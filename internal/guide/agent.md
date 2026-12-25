@@ -215,9 +215,11 @@ every merge. It:
    machine), or aimed at a branch other than the config's `branch:` (the
    repository's default branch when there is no `branch:`);
 2. waits, in stage `merge queue`, while another `merge` of the same project
-   runs on this machine (the log names it), so merges from several sessions
-   land one at a time instead of racing; a `--deploy` after a merge isn't
-   part of the wait, and Ctrl-C or `cancel` stop the waiting;
+   runs on this machine, so merges from several sessions land one at a time,
+   first come first served, instead of racing. The log names the merge
+   running now and how many are queued ahead, again whenever that changes. A
+   `--deploy` after a merge isn't part of the wait, and Ctrl-C or `cancel`
+   stop the waiting;
 3. fetches the PR's head and its base branch from the project's GitHub
    remote and merges them in a throwaway checkout (stage `merge trial`); the
    project directory and its branches are never touched, so don't pull

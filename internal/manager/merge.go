@@ -102,15 +102,14 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 func waitForMergeTurn(ctx context.Context, st *store.Store, project string, m *mergeSetup, env *runEnv) (unlock func(), err error) {
 	holder := fmt.Sprintf("run %s (PR #%d)", env.run.ID, m.pr.Number)
 	waited := false
-	unlock, err = st.LockMerge(ctx, project, holder, func(other string) {
-		waited = true
-		if other == "" {
-			other = "another merge"
+	unlock, err = st.LockMerge(ctx, project, holder, func(other string, ahead int) {
+		if !waited {
+			env.tracker.Begin(pipeline.KindMerge, mergeStageQueue)
 		}
-		env.tracker.Begin(pipeline.KindMerge, mergeStageQueue)
-		env.log.Printf("waiting for %s of %s to finish", other, project)
+		waited = true
+		env.log.Print(mergeWaitLine(other, " of "+project, ahead))
 		if env.progress != nil {
-			fmt.Fprintf(env.progress, "waiting for %s to finish\n", other)
+			fmt.Fprintln(env.progress, mergeWaitLine(other, "", ahead))
 		}
 	})
 	if waited {
@@ -127,6 +126,25 @@ func waitForMergeTurn(ctx context.Context, st *store.Store, project string, m *m
 		env.run.PR.BaseCommit = m.base
 	}
 	return unlock, nil
+}
+
+// mergeWaitLine says what a queued merge waits for: the lock's holder ("" if
+// unknown), followed by of, and the ahead merges queued before this one.
+func mergeWaitLine(holder, of string, ahead int) string {
+	queued := fmt.Sprintf("%d merges", ahead)
+	if ahead == 1 {
+		queued = "1 merge"
+	}
+	switch {
+	case ahead == 0 && holder == "":
+		return fmt.Sprintf("waiting for another merge%s to finish", of)
+	case ahead == 0:
+		return fmt.Sprintf("waiting for %s%s to finish", holder, of)
+	case holder == "":
+		return fmt.Sprintf("waiting for %s%s queued ahead of this one", queued, of)
+	default:
+		return fmt.Sprintf("waiting for %s%s to finish, then %s queued ahead of this one", holder, of, queued)
+	}
 }
 
 // maxBaseRetries is how many times a merge is tested again when its base
