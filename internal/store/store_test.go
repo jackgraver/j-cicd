@@ -241,8 +241,7 @@ func TestLockProjectIsExclusive(t *testing.T) {
 // up when its context ends.
 func TestLockMergeWaitsForTheHolder(t *testing.T) {
 	st := openTemp(t)
-	mergeLockPoll = 10 * time.Millisecond
-	t.Cleanup(func() { mergeLockPoll = time.Second })
+	shortMergePoll(t)
 
 	unlock, err := st.LockMerge(context.Background(), "app", "run a (PR #1)", nil)
 	if err != nil {
@@ -280,5 +279,192 @@ func TestLockMergeWaitsForTheHolder(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("waiter didn't get the lock after it was released")
+	}
+}
+
+func mergeTickets(t *testing.T, st *Store, project string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(st.Root(), "locks", project+".merge.queue"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func shortMergePoll(t *testing.T) {
+	t.Helper()
+	mergeLockPoll = 10 * time.Millisecond
+	t.Cleanup(func() { mergeLockPoll = time.Second })
+}
+
+func within[T any](t *testing.T, c <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-c:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		panic("unreachable")
+	}
+}
+
+// mergeWaiter is a LockMerge running in the background. It stays in its
+// waiting callback, so doesn't poll, until resume is closed.
+type mergeWaiter struct {
+	queued chan string
+	resume chan struct{}
+	got    chan error
+	unlock func()
+}
+
+func startMergeWaiter(ctx context.Context, st *Store, holder string) *mergeWaiter {
+	w := &mergeWaiter{queued: make(chan string, 10), resume: make(chan struct{}), got: make(chan error, 1)}
+	go func() {
+		unlock, err := st.LockMerge(ctx, "app", holder, func(h string) {
+			w.queued <- h
+			<-w.resume
+		})
+		w.unlock = unlock
+		w.got <- err
+	}()
+	return w
+}
+
+// The first waiter is kept from polling when the lock is released, so the
+// second would take it if only polling decided.
+func TestLockMergeServesWaitersInOrder(t *testing.T) {
+	st := openTemp(t)
+	shortMergePoll(t)
+	unlock, err := st.LockMerge(context.Background(), "app", "run a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := startMergeWaiter(context.Background(), st, "run b")
+	within(t, first.queued, "the first waiter to queue")
+	second := startMergeWaiter(context.Background(), st, "run c")
+	within(t, second.queued, "the second waiter to queue")
+	close(second.resume)
+
+	unlock()
+	select {
+	case err := <-second.got:
+		t.Fatalf("second waiter got past the first (err = %v)", err)
+	case <-time.After(20 * mergeLockPoll):
+	}
+	close(first.resume)
+	if err := within(t, first.got, "the first waiter's turn"); err != nil {
+		t.Fatal(err)
+	}
+	first.unlock()
+	if err := within(t, second.got, "the second waiter's turn"); err != nil {
+		t.Fatal(err)
+	}
+	second.unlock()
+	if left := mergeTickets(t, st, "app"); len(left) != 0 {
+		t.Errorf("tickets left behind: %v", left)
+	}
+}
+
+func TestLockMergeNewcomerDoesNotPassAWaiter(t *testing.T) {
+	st := openTemp(t)
+	shortMergePoll(t)
+	unlock, err := st.LockMerge(context.Background(), "app", "run a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := startMergeWaiter(context.Background(), st, "run b")
+	within(t, first.queued, "the waiter to queue")
+	unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*mergeLockPoll)
+	defer cancel()
+	var told []string
+	if _, err := st.LockMerge(ctx, "app", "run c", func(h string) { told = append(told, h) }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("newcomer: err = %v, want the context's deadline", err)
+	}
+	if len(told) != 1 || told[0] != "" {
+		t.Errorf("newcomer told %q, want one call that doesn't name the finished run a", told)
+	}
+	close(first.resume)
+	if err := within(t, first.got, "the waiter's turn"); err != nil {
+		t.Fatal(err)
+	}
+	first.unlock()
+}
+
+func TestLockMergeSkipsACancelledWaiter(t *testing.T) {
+	st := openTemp(t)
+	shortMergePoll(t)
+	unlock, err := st.LockMerge(context.Background(), "app", "run a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := startMergeWaiter(ctx, st, "run b")
+	within(t, first.queued, "the first waiter to queue")
+	close(first.resume)
+	second := startMergeWaiter(context.Background(), st, "run c")
+	within(t, second.queued, "the second waiter to queue")
+
+	cancel()
+	if err := within(t, first.got, "the cancelled waiter to return"); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled waiter: err = %v", err)
+	}
+	if left := mergeTickets(t, st, "app"); len(left) != 1 {
+		t.Errorf("tickets = %v, want only the second waiter's", left)
+	}
+	unlock()
+	close(second.resume)
+	if err := within(t, second.got, "the second waiter's turn"); err != nil {
+		t.Fatal(err)
+	}
+	second.unlock()
+}
+
+// A killed waiter leaves its ticket file, but not the lock on it.
+func TestLockMergeSkipsADeadWaiter(t *testing.T) {
+	st := openTemp(t)
+	queue := filepath.Join(st.Root(), "locks", "app.merge.queue")
+	if err := os.MkdirAll(queue, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(queue, "00000007"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := st.LockMerge(context.Background(), "app", "run a", func(string) {
+		t.Error("waited for a dead waiter")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if left := mergeTickets(t, st, "app"); len(left) != 0 {
+		t.Errorf("tickets left behind: %v", left)
+	}
+}
+
+func TestLockMergeStuckQueueGuardHonoursContext(t *testing.T) {
+	st := openTemp(t)
+	locks := filepath.Join(st.Root(), "locks")
+	if err := os.MkdirAll(locks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := os.Create(filepath.Join(locks, "app.merge.queue.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Close()
+	if err := lockFile(guard); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := st.LockMerge(ctx, "app", "run a", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want the context's deadline", err)
 	}
 }
