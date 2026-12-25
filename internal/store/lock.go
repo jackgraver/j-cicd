@@ -34,12 +34,19 @@ func (s *Store) LockProject(project string) (unlock func(), err error) {
 
 var mergeLockPoll = time.Second
 
+// mergeWait is what a waiter for the merge lock is told it waits for.
+type mergeWait struct {
+	holder string
+	ahead  int
+}
+
 // LockMerge takes the lock that lets one merge of project run at a time,
 // waiting until ctx ends while another process holds it or is ahead in the
 // queue for it. holder labels the taker and is written into the lock file;
-// if there is a wait, waiting is called once, with the current holder's
-// label, or "" if that isn't known. The returned func releases it.
-func (s *Store) LockMerge(ctx context.Context, project, holder string, waiting func(holder string)) (unlock func(), err error) {
+// if there is a wait, waiting is called with the current holder's label, or
+// "" if that isn't known, and the number of waiters ahead of this one, and
+// again whenever either changes. The returned func releases the lock.
+func (s *Store) LockMerge(ctx context.Context, project, holder string, waiting func(holder string, ahead int)) (unlock func(), err error) {
 	dir := filepath.Join(s.root, "locks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -67,7 +74,8 @@ func (s *Store) LockMerge(ctx context.Context, project, holder string, waiting f
 	}
 	defer queue.leave(ticket)
 
-	for told := false; ; told = true {
+	var told mergeWait
+	for first := true; ; first = false {
 		ahead, err := queue.ahead(ctx, ticket)
 		if err != nil {
 			return nil, err
@@ -81,9 +89,16 @@ func (s *Store) LockMerge(ctx context.Context, project, holder string, waiting f
 				return nil, err
 			}
 		}
-		if !told && waiting != nil {
+		if waiting != nil {
 			b, _ := os.ReadFile(path)
-			waiting(strings.TrimSpace(string(b)))
+			now := mergeWait{strings.TrimSpace(string(b)), ahead}
+			// The label is empty from a release until the next holder has
+			// written its own, which a later poll will see.
+			handover := now.holder == "" && told.holder != ""
+			if first || (now != told && !handover) {
+				waiting(now.holder, now.ahead)
+				told = now
+			}
 		}
 		select {
 		case <-ctx.Done():

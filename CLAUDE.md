@@ -253,7 +253,12 @@ Everything lives under one root: `$J_CICD_HOME`, else
 - `locks/<project>.merge.lock` — held by a `merge` from its trial until
   GitHub has merged (not through `--deploy`); another merge of the project
   polls it every second, so merges land one at a time. It holds the
-  holder's run id and PR for the waiter's log.
+  holder's run id and PR for the waiters' logs, and is emptied on release.
+- `locks/<project>.merge.queue/<n>` — one ticket per waiting `merge`,
+  `flock`ed while it waits: only the lowest live ticket may try
+  `merge.lock`, so merges go in arrival order, and a killed waiter's ticket
+  is unlocked and gets removed. `locks/<project>.merge.queue.lock` is held
+  briefly around every look at or change to the queue.
 - `launcher.log` — stderr of background runs started from the dashboard.
 
 A run records the PID of the process executing it. A `running` record whose

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -249,12 +250,12 @@ func TestLockMergeWaitsForTheHolder(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	var told []string
-	if _, err := st.LockMerge(ctx, "app", "run b (PR #2)", func(h string) { told = append(told, h) }); !errors.Is(err, context.DeadlineExceeded) {
+	var told []mergeWait
+	if _, err := st.LockMerge(ctx, "app", "run b (PR #2)", func(h string, n int) { told = append(told, mergeWait{h, n}) }); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v, want the context's deadline", err)
 	}
-	if len(told) != 1 || told[0] != "run a (PR #1)" {
-		t.Errorf("waiting told %q, want the holder once", told)
+	if len(told) != 1 || told[0] != (mergeWait{"run a (PR #1)", 0}) {
+		t.Errorf("waiting told %v, want the holder once", told)
 	}
 	other, err := st.LockMerge(context.Background(), "other", "run c", nil)
 	if err != nil {
@@ -315,17 +316,17 @@ func within[T any](t *testing.T, c <-chan T, what string) T {
 // mergeWaiter is a LockMerge running in the background. It stays in its
 // waiting callback, so doesn't poll, until resume is closed.
 type mergeWaiter struct {
-	queued chan string
+	queued chan mergeWait
 	resume chan struct{}
 	got    chan error
 	unlock func()
 }
 
 func startMergeWaiter(ctx context.Context, st *Store, holder string) *mergeWaiter {
-	w := &mergeWaiter{queued: make(chan string, 10), resume: make(chan struct{}), got: make(chan error, 1)}
+	w := &mergeWaiter{queued: make(chan mergeWait, 10), resume: make(chan struct{}), got: make(chan error, 1)}
 	go func() {
-		unlock, err := st.LockMerge(ctx, "app", holder, func(h string) {
-			w.queued <- h
+		unlock, err := st.LockMerge(ctx, "app", holder, func(h string, n int) {
+			w.queued <- mergeWait{h, n}
 			<-w.resume
 		})
 		w.unlock = unlock
@@ -382,12 +383,12 @@ func TestLockMergeNewcomerDoesNotPassAWaiter(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*mergeLockPoll)
 	defer cancel()
-	var told []string
-	if _, err := st.LockMerge(ctx, "app", "run c", func(h string) { told = append(told, h) }); !errors.Is(err, context.DeadlineExceeded) {
+	var told []mergeWait
+	if _, err := st.LockMerge(ctx, "app", "run c", func(h string, n int) { told = append(told, mergeWait{h, n}) }); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("newcomer: err = %v, want the context's deadline", err)
 	}
-	if len(told) != 1 || told[0] != "" {
-		t.Errorf("newcomer told %q, want one call that doesn't name the finished run a", told)
+	if len(told) != 1 || told[0] != (mergeWait{"", 1}) {
+		t.Errorf("newcomer told %v, want one call that doesn't name the finished run a", told)
 	}
 	close(first.resume)
 	if err := within(t, first.got, "the waiter's turn"); err != nil {
@@ -436,7 +437,7 @@ func TestLockMergeSkipsADeadWaiter(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(queue, "00000007"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	unlock, err := st.LockMerge(context.Background(), "app", "run a", func(string) {
+	unlock, err := st.LockMerge(context.Background(), "app", "run a", func(string, int) {
 		t.Error("waited for a dead waiter")
 	})
 	if err != nil {
@@ -446,6 +447,111 @@ func TestLockMergeSkipsADeadWaiter(t *testing.T) {
 	if left := mergeTickets(t, st, "app"); len(left) != 0 {
 		t.Errorf("tickets left behind: %v", left)
 	}
+}
+
+func (w *mergeWaiter) wantTold(t *testing.T, want mergeWait) {
+	t.Helper()
+	if got := within(t, w.queued, fmt.Sprintf("the report %v", want)); got != want {
+		t.Fatalf("told %v, want %v", got, want)
+	}
+}
+
+func (w *mergeWaiter) wantNothingTold(t *testing.T) {
+	t.Helper()
+	select {
+	case got := <-w.queued:
+		t.Fatalf("told %v, want nothing new", got)
+	case <-time.After(10 * mergeLockPoll):
+	}
+}
+
+func TestLockMergeReportsAChangedHolder(t *testing.T) {
+	st := openTemp(t)
+	shortMergePoll(t)
+	unlock, err := st.LockMerge(context.Background(), "app", "run a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := startMergeWaiter(context.Background(), st, "run b")
+	next.wantTold(t, mergeWait{"run a", 0})
+	close(next.resume)
+	last := startMergeWaiter(context.Background(), st, "run c")
+	last.wantTold(t, mergeWait{"run a", 1})
+
+	// last resumes only once the handover is complete, so sees all of it
+	// in one poll.
+	unlock()
+	if err := within(t, next.got, "the next waiter's turn"); err != nil {
+		t.Fatal(err)
+	}
+	close(last.resume)
+	last.wantTold(t, mergeWait{"run b", 0})
+	last.wantNothingTold(t)
+
+	next.unlock()
+	if err := within(t, last.got, "the last waiter's turn"); err != nil {
+		t.Fatal(err)
+	}
+	last.unlock()
+	if n := len(last.queued); n != 0 {
+		t.Errorf("%d more reports after the last change", n)
+	}
+}
+
+func TestLockMergeReportsPositionChanges(t *testing.T) {
+	st := openTemp(t)
+	shortMergePoll(t)
+	unlock, err := st.LockMerge(context.Background(), "app", "run a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	leaver := startMergeWaiter(ctx, st, "run b")
+	leaver.wantTold(t, mergeWait{"run a", 0})
+	close(leaver.resume)
+	w := startMergeWaiter(context.Background(), st, "run c")
+	w.wantTold(t, mergeWait{"run a", 1})
+	close(w.resume)
+
+	cancel()
+	if err := within(t, leaver.got, "the cancelled waiter to return"); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled waiter: err = %v", err)
+	}
+	w.wantTold(t, mergeWait{"run a", 0})
+	unlock()
+	if err := within(t, w.got, "the waiter's turn"); err != nil {
+		t.Fatal(err)
+	}
+	w.unlock()
+}
+
+// Between two holders the label is empty for a moment, which isn't news.
+func TestLockMergeDoesNotReportAnEmptyLabelInAHandover(t *testing.T) {
+	st := openTemp(t)
+	shortMergePoll(t)
+	unlock, err := st.LockMerge(context.Background(), "app", "run a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := startMergeWaiter(context.Background(), st, "run c")
+	w.wantTold(t, mergeWait{"run a", 0})
+	close(w.resume)
+
+	label := filepath.Join(st.Root(), "locks", "app.merge.lock")
+	if err := os.Truncate(label, 0); err != nil {
+		t.Fatal(err)
+	}
+	w.wantNothingTold(t)
+	if err := os.WriteFile(label, []byte("run b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.wantTold(t, mergeWait{"run b", 0})
+	unlock()
+	if err := within(t, w.got, "the waiter's turn"); err != nil {
+		t.Fatal(err)
+	}
+	w.unlock()
 }
 
 func TestLockMergeStuckQueueGuardHonoursContext(t *testing.T) {
