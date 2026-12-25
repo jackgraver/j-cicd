@@ -175,7 +175,7 @@ func cmdHistory(_ context.Context, inv *invocation, o *historyOpts) error {
 	if err != nil {
 		return err
 	}
-	runs, err := st.Runs(inv.firstArg(), 0)
+	runs, err := projectRuns(st, inv.firstArg())
 	if err != nil {
 		return err
 	}
@@ -205,19 +205,57 @@ func cmdHistory(_ context.Context, inv *invocation, o *historyOpts) error {
 	return tw.Flush()
 }
 
-// findRun resolves a run ID, or a project name meaning its latest run (not
-// counting checks and merges, unless it has nothing else).
+// projectRuns returns the recorded runs of the project ref names, by name or
+// by directory ("" for every project), newest first. Unlike resolveRunTarget
+// it needs neither a registration nor a config on disk, so the runs of a
+// removed project or a deleted worktree can still be found.
+func projectRuns(st *store.Store, ref string) ([]store.Run, error) {
+	if ref == "" {
+		return st.Runs("", 0)
+	}
+	if looksLikeName(ref) {
+		runs, err := st.Runs(ref, 0)
+		if err != nil || len(runs) > 0 {
+			return runs, err
+		}
+		if _, err := st.Project(ref); !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	}
+
+	p, registered, err := st.ProjectByDir(ref)
+	if err != nil {
+		return nil, err
+	}
+	if registered {
+		return st.Runs(p.Name, 0)
+	}
+	abs, err := filepath.Abs(ref)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := st.Runs(nameFromDir(abs), 0)
+	if err != nil {
+		return nil, err
+	}
+	// An unrelated project can share the directory's base name, and cancel
+	// must not stop that one's run.
+	return slices.DeleteFunc(runs, func(r store.Run) bool { return r.Dir != abs }), nil
+}
+
+// findRun resolves a run ID, or a project (as projectRuns takes it) meaning
+// its latest run (not counting checks and merges, unless it has nothing else).
 func findRun(st *store.Store, ref string) (store.Run, error) {
 	r, err := st.GetRun(ref)
 	if !errors.Is(err, store.ErrNotFound) {
 		return r, err
 	}
-	runs, err := st.Runs(ref, 0)
+	runs, err := projectRuns(st, ref)
 	if err != nil {
 		return store.Run{}, err
 	}
 	if len(runs) == 0 {
-		return store.Run{}, fmt.Errorf("no run or project with recorded runs named %q (see j-cicd history)", ref)
+		return store.Run{}, fmt.Errorf("no recorded runs for run id, project or directory %q (see j-cicd history)", ref)
 	}
 	// A name means the latest release run; a check or merge is reached by
 	// its id.
