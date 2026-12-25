@@ -44,8 +44,7 @@ func (p *Pipeline) runGroup(ctx context.Context, cfg *config.Config, group []con
 			mu.Unlock()
 			break
 		}
-		st := p.opts.Stages.Start(KindStep, step.Name)
-		st.mark(r)
+		st := p.opts.Stages.start(newStepStage(step, r))
 		if r.From != "" {
 			p.say("step %s: reused, %s", step.Name, r.Note)
 			fmt.Fprintf(st.Log(), "[%s] not run: %s, on the same source tree\n", step.Name, r.Note)

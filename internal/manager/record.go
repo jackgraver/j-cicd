@@ -276,7 +276,8 @@ func seconds(d time.Duration) float64 { return d.Round(100 * time.Millisecond).S
 func runStages(stages []pipeline.StageResult) []store.RunStage {
 	var out []store.RunStage
 	for _, s := range stages {
-		rs := store.RunStage{Name: s.Name, Kind: s.Kind, Status: s.Status, Seconds: seconds(s.Duration), TimedOut: s.TimedOut,
+		rs := store.RunStage{Name: s.Name, Kind: s.Kind, Status: s.Status,
+			StartedAt: s.Started.UTC(), Seconds: seconds(s.Duration), TimedOut: s.TimedOut, Group: s.Group,
 			ReuseKey: s.ReuseKey, ReusedFrom: s.ReusedFrom}
 		if s.ExitCode >= 0 {
 			code := s.ExitCode

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -572,5 +573,31 @@ func TestLockMergeStuckQueueGuardHonoursContext(t *testing.T) {
 	defer cancel()
 	if _, err := st.LockMerge(ctx, "app", "run a", nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v, want the context's deadline", err)
+	}
+}
+
+// A record from before stages had a start time and a group loads, and is
+// printed again without inventing either.
+func TestOldRunStageHasNoStart(t *testing.T) {
+	st := openTemp(t)
+	const id = "20260101-000000-abcdef"
+	if err := os.MkdirAll(st.runDir(id), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := `{"id":"` + id + `","project":"app","status":"success","started_at":"2026-01-01T00:00:00Z",
+		"stages":[{"name":"test","kind":"step","status":"ok","seconds":1.5}]}`
+	if err := os.WriteFile(st.runPath(id), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.GetRun(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(r.Stages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{"name":"test","kind":"step","status":"ok","seconds":1.5}]`; string(out) != want {
+		t.Errorf("stages = %s, want %s", out, want)
 	}
 }

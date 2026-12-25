@@ -284,8 +284,11 @@ Read the `-o json` (or `-o brief`) object before the logs:
   `timed_out`, and `tail`, the stage's last 40 lines with colour codes and
   progress redraws removed. Often that is the whole diagnosis. A
   `cancelled` failure still names the stage that was interrupted.
-- `stages` lists every stage with its status and seconds; `exit_code` is
-  j-cicd's own exit status.
+- `stages` lists every stage with its status, `started_at` (UTC) and
+  `seconds`, which stays 0 while the stage is `running`. A step with a
+  `group:` has it as `group`; steps that share one ran in parallel. Runs
+  recorded by older versions have neither `started_at` nor `group`.
+- `exit_code` is j-cicd's own exit status.
 - `next` has ready-to-run commands: the failing stage's log, and a rollback
   when something is already deployed.
 - When no run was recorded (unknown project, bad flag, busy project, a

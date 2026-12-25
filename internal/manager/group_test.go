@@ -215,3 +215,46 @@ func TestRecordBuildDuringAStep(t *testing.T) {
 		})
 	}
 }
+
+// The record says when each stage started and which group a step is in,
+// enough to draw the run as a timeline. Both are there from the moment a
+// stage begins, not only once it ends.
+func TestStagesRecordStartAndGroup(t *testing.T) {
+	st, target := setup(t, `name: app
+steps:
+  - {name: setup, run: "true"}
+  - {name: a, group: g, run: make x}
+  - {name: b, group: g, run: make x}
+  - {name: alone, group: h, run: make alone}
+`)
+	var midRun []store.RunStage
+	runner := &hookRunner{onRun: func(cmd string) {
+		if strings.Contains(cmd, "make alone") {
+			runs, _ := st.Runs(target.Name, 1)
+			midRun = runs[0].Stages
+		}
+	}}
+	run, err := Run(context.Background(), st, target, Options{Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(midRun) != 4 || midRun[3].Status != "running" || midRun[3].Group != "h" || midRun[3].StartedAt.IsZero() {
+		t.Errorf("stages mid-run = %+v, want alone running with its group and start", midRun)
+	}
+	got, err := st.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var groups []string
+	prev := got.StartedAt
+	for _, s := range got.Stages {
+		groups = append(groups, s.Name+":"+s.Group)
+		if s.StartedAt.Before(prev) || s.StartedAt.After(got.FinishedAt) || s.StartedAt.Location() != time.UTC {
+			t.Errorf("%s started at %s, want UTC, in order and within the run", s.Name, s.StartedAt)
+		}
+		prev = s.StartedAt
+	}
+	if want := "setup: a:g b:g alone:h"; strings.Join(groups, " ") != want {
+		t.Errorf("groups = %v, want %s", groups, want)
+	}
+}

@@ -294,8 +294,7 @@ func (p *Pipeline) runSteps(ctx context.Context, cfg *config.Config, passed func
 		}
 		step := &group[0]
 		r := p.reuse(step)
-		p.stage(KindStep, step.Name)
-		p.opts.Stages.markSequential(r)
+		p.opts.Stages.begin(newStepStage(step, r))
 		if r.From != "" {
 			p.say("step %s: reused, %s", step.Name, r.Note)
 			p.opts.Logger.Printf("[%s] not run: %s, on the same source tree", step.Name, r.Note)
