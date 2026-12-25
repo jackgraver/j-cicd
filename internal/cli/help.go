@@ -86,7 +86,7 @@ func (a *App[I]) CommandHelp(c *Command[I]) (string, error) {
 	return b.String(), nil
 }
 
-// synopsis is c's usage line: "j-cicd logs <run-id|name> [flags]".
+// synopsis is c's usage line: "j-cicd logs <run-id|name|dir> [flags]".
 func synopsis[I any](program string, c *Command[I], hasFlags bool) string {
 	s := program + " " + c.Name
 	if c.Args != "" {

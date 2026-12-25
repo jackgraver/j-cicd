@@ -57,11 +57,11 @@ func commands() []*command {
 		newCommand(command{Name: "list", Aliases: []string{"ls"}, Group: groupProjects,
 			Summary: "list projects and their latest result"}, listOpts{Output: outputText}, cmdList),
 
-		newCommand(command{Name: "history", Group: groupRuns, Args: "[name]", MaxArgs: 1,
+		newCommand(command{Name: "history", Group: groupRuns, Args: "[name|dir]", MaxArgs: 1,
 			Summary: "list recorded runs, newest first"}, historyOpts{Limit: 20, Output: outputText}, cmdHistory),
-		newCommand(command{Name: "logs", Group: groupRuns, Args: "<run-id|name>", MinArgs: 1, MaxArgs: 1,
-			Summary: "print a run's output (a name means its latest run)"}, logsOpts{}, cmdLogs),
-		newCommand(command{Name: "cancel", Group: groupRuns, Args: "<run-id|name>", MinArgs: 1, MaxArgs: 1,
+		newCommand(command{Name: "logs", Group: groupRuns, Args: "<run-id|name|dir>", MinArgs: 1, MaxArgs: 1,
+			Summary: "print a run's output (a project means its latest run)"}, logsOpts{}, cmdLogs),
+		newCommand(command{Name: "cancel", Group: groupRuns, Args: "<run-id|name|dir>", MinArgs: 1, MaxArgs: 1,
 			Summary: "stop a run in progress"}, noOpts{}, cmdCancel),
 
 		newCommand(command{Name: "init", Group: groupSetup, Args: "[project-dir]", MaxArgs: 1,

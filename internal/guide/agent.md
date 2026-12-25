@@ -46,6 +46,9 @@ projects, `history`, `logs` and `cancel` deal with recorded runs, `init`
 writes a starter `.cicd.yaml`, `ui` opens the dashboard (a terminal is
 needed), and `guide` and `version` describe the binary. A project is named
 by its registered name or by its directory (default: the current one).
+Exceptions: `history` without an argument lists every project's runs, `logs`
+and `cancel` need an argument (a run id, or a project for its latest run),
+and `remove` takes only a registered name.
 
 ## Rules
 
