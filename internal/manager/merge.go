@@ -254,7 +254,7 @@ func setupMerge(ctx context.Context, st *store.Store, t Target, number int, opts
 		m.prs = github.CLI{Repo: repo, Dir: dir}
 	}
 
-	if m.pr, err = m.prs.View(ctx, number); err != nil {
+	if err := viewPushedPR(ctx, m, number, opts); err != nil {
 		return m, err
 	}
 	if m.wantBase = cfg.Branch; m.wantBase == "" {
@@ -272,6 +272,68 @@ func setupMerge(ctx context.Context, st *store.Store, t Target, number int, opts
 	}
 	m.headRev = short(m.head)
 	return m, setupSiblings(ctx, st, t, m, opts.With)
+}
+
+// Variables so tests don't wait.
+var (
+	headPollInterval = 2 * time.Second
+	headWaitTimeout  = 30 * time.Second
+)
+
+// viewPushedPR reads the PR into m.pr, waiting for GitHub to catch up with a
+// push to its branch: until then the PR's head, its refs/pull ref and whether
+// it conflicts can all describe the commit before the push.
+func viewPushedPR(ctx context.Context, m *mergeSetup, number int, opts Options) error {
+	deadline := time.Now().Add(headWaitTimeout)
+	for waited := false; ; waited = true {
+		pr, err := m.prs.View(ctx, number)
+		if err != nil {
+			return err
+		}
+		m.pr = pr
+		if pr.State != "OPEN" || pr.IsCrossRepository || pr.HeadRefOid == "" {
+			return nil // refused by mergeable; a fork's branch isn't on this remote
+		}
+		pushed, err := remoteBranchCommit(ctx, m.dir, m.remote, pr.HeadRefName)
+		if err != nil {
+			return fmt.Errorf("reading PR #%d's branch: %w", number, err)
+		}
+		if pushed == pr.HeadRefOid {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("%w: GitHub still has PR #%d at %s, but its branch %s is at %s: run the merge again once the PR shows that commit",
+				ErrRefused, number, short(pr.HeadRefOid), pr.HeadRefName, short(pushed))
+		}
+		if !waited {
+			out := opts.Echo
+			if out == nil {
+				out = opts.Progress
+			}
+			if out != nil {
+				fmt.Fprintf(out, "waiting for GitHub to update PR #%d from %s to %s, the commit pushed to %s\n", number, short(pr.HeadRefOid), short(pushed), pr.HeadRefName)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(headPollInterval):
+		}
+	}
+}
+
+func remoteBranchCommit(ctx context.Context, dir, remote, branch string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	out, err := gitWith(ctx, dir, fetchEnv(ctx, dir), "ls-remote", remote, "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	commit, _, _ := strings.Cut(out, "\t")
+	if commit == "" {
+		return "", fmt.Errorf("%s has no branch %s", remote, branch)
+	}
+	return commit, nil
 }
 
 // CheckMergeDeploy refuses `merge --deploy` for a project whose merge
@@ -351,7 +413,8 @@ func mergeable(pr github.PR, wantBase string, fromConfig bool) error {
 func prRef(number int) string { return fmt.Sprintf("refs/j-cicd/pull/%d", number) }
 
 // fetchPR fetches the PR's base branch (as the usual remote-tracking ref)
-// and its head, and returns both commits. The head must be the one GitHub
+// and its head, and returns both commits. The head comes from the PR's
+// branch, since refs/pull/N/head can lag a push, and must be the one GitHub
 // reported, so a push in between can't swap in something else.
 func fetchPR(ctx context.Context, dir, remote string, pr github.PR) (head, base string, cleanup func(), err error) {
 	baseRef := "refs/remotes/" + remote + "/" + pr.BaseRefName
@@ -363,7 +426,7 @@ func fetchPR(ctx context.Context, dir, remote string, pr github.PR) (head, base 
 	defer cancel()
 	if _, err := gitWith(fctx, dir, fetchEnv(ctx, dir), "fetch", "--quiet", "--no-tags", remote,
 		"+refs/heads/"+pr.BaseRefName+":"+baseRef,
-		fmt.Sprintf("+refs/pull/%d/head:%s", pr.Number, headRef)); err != nil {
+		"+refs/heads/"+pr.HeadRefName+":"+headRef); err != nil {
 		return "", "", nil, fmt.Errorf("fetching PR #%d and %s from %s: %w", pr.Number, pr.BaseRefName, remote, err)
 	}
 	cleanup = func() {
@@ -460,13 +523,11 @@ func trialMerge(ctx context.Context, snapDir string, m *mergeSetup, env *runEnv)
 func mergeOnGitHub(ctx context.Context, dir, remote string, prs PullRequests, pr github.PR, method, head, base string, env *runEnv) error {
 	fail := func(err error) error { return pipeline.NewStageError(pipeline.KindMerge, mergeStageGitHub, err) }
 
-	lctx, cancel := context.WithTimeout(ctx, fetchTimeout)
-	defer cancel()
-	out, err := gitWith(lctx, dir, fetchEnv(ctx, dir), "ls-remote", "--exit-code", remote, "refs/heads/"+pr.BaseRefName)
+	now, err := remoteBranchCommit(ctx, dir, remote, pr.BaseRefName)
 	if err != nil {
 		return fail(fmt.Errorf("reading %s/%s before merging: %w; nothing was merged", remote, pr.BaseRefName, err))
 	}
-	if now, _, _ := strings.Cut(out, "\t"); now != base {
+	if now != base {
 		return fail(&baseMovedError{remote: remote, branch: pr.BaseRefName, pr: pr.Number, was: base, now: now})
 	}
 

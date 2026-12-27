@@ -25,13 +25,28 @@ type fakeGitHub struct {
 	mergeErr error
 	// queued leaves the PR open after Merge, the way auto-merge does.
 	queued bool
+	// stale is what View reports the first staleViews times: GitHub not
+	// having noticed a push yet.
+	stale      github.PR
+	staleViews int
 }
 
 func (f *fakeGitHub) View(ctx context.Context, number int) (github.PR, error) {
 	if number != f.pr.Number {
 		return github.PR{}, errors.New("no such PR")
 	}
+	if f.staleViews != 0 {
+		f.staleViews--
+		return f.stale, nil
+	}
 	return f.pr, nil
+}
+
+func quickHeadWait(t *testing.T, timeout time.Duration) {
+	t.Helper()
+	interval, wait := headPollInterval, headWaitTimeout
+	headPollInterval, headWaitTimeout = time.Millisecond, timeout
+	t.Cleanup(func() { headPollInterval, headWaitTimeout = interval, wait })
 }
 
 func (f *fakeGitHub) DefaultBranch(ctx context.Context) (string, error) { return "main", nil }
@@ -281,7 +296,42 @@ func TestMergeQueuedIsNotMerged(t *testing.T) {
 	}
 }
 
+// Right after a push GitHub can still report the PR's old head and conflicts.
+func TestMergeWaitsForGitHubToSeeAPush(t *testing.T) {
+	quickHeadWait(t, time.Minute)
+	st, target, origin, _ := remoteRepo(t)
+	stale := openPR(t, origin, 5, map[string]string{"pr.txt": "x\n"})
+	stale.Mergeable = "CONFLICTING"
+
+	other := filepath.Join(t.TempDir(), "push")
+	gitT(t, filepath.Dir(other), "clone", "-q", "-b", "feature", origin, other)
+	write(t, filepath.Join(other, "fixed.txt"), "x\n")
+	gitT(t, other, "add", ".")
+	gitT(t, other, "commit", "-q", "-m", "resolve conflict")
+	gitT(t, other, "push", "-q", "origin", "feature") // refs/pull/5/head stays behind
+	pr := stale
+	pr.Mergeable, pr.HeadRefOid = "UNKNOWN", gitT(t, other, "rev-parse", "HEAD")
+
+	gh := &fakeGitHub{pr: pr, stale: stale, staleViews: 2}
+	rr := &prRunner{}
+	var progress strings.Builder
+	run, err := Merge(context.Background(), st, target, 5, github.MethodMerge, Options{Runner: rr, GitHub: gh, Progress: &progress})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files := strings.Join(rr.find(t, "sh -c make pr-test").files, " "); !strings.Contains(files, "fixed.txt") {
+		t.Errorf("tested %s, want the pushed commit's files", files)
+	}
+	if run.PR.Head != pr.HeadRefOid || len(gh.merges) != 1 || gh.merges[0] != "merge "+pr.HeadRefOid {
+		t.Errorf("head = %s, merges = %v, want %s", run.PR.Head, gh.merges, pr.HeadRefOid)
+	}
+	if n := strings.Count(progress.String(), "waiting for GitHub to update PR #5"); n != 1 {
+		t.Errorf("said it was waiting %d times, want once:\n%s", n, progress.String())
+	}
+}
+
 func TestMergeRefusals(t *testing.T) {
+	quickHeadWait(t, 0)
 	st, target, origin, _ := remoteRepo(t)
 	base := openPR(t, origin, 2, nil)
 	for name, tc := range map[string]struct {
@@ -294,7 +344,7 @@ func TestMergeRefusals(t *testing.T) {
 		"other base":  {func(p *github.PR) { p.BaseRefName = "develop" }, "merges into develop"},
 		"conflicting": {func(p *github.PR) { p.Mergeable = "CONFLICTING" }, "conflicts"},
 		"fork":        {func(p *github.PR) { p.IsCrossRepository = true }, "comes from a fork"},
-		"head moved":  {func(p *github.PR) { p.HeadRefOid = strings.Repeat("a", 40) }, "head changed"},
+		"head behind": {func(p *github.PR) { p.HeadRefOid = strings.Repeat("a", 40) }, "GitHub still has PR #2 at aaaaaaaaaaaa"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pr := base

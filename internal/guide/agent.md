@@ -214,7 +214,10 @@ every merge. It:
    "refused"`, nothing run) a PR that is closed, merged, a draft,
    conflicting, from a fork (its steps would run someone else's code on this
    machine), or aimed at a branch other than the config's `branch:` (the
-   repository's default branch when there is no `branch:`);
+   repository's default branch when there is no `branch:`). Straight after
+   a push GitHub can still show the PR's old head; `merge` (and `--plan`)
+   waits up to 30s for it to match the PR's branch, then refuses, so there's
+   no need to poll `gh pr view` first;
 2. waits, in stage `merge queue`, while another `merge` of the same project
    runs on this machine, so merges from several sessions land one at a time,
    first come first served, instead of racing. The log names the merge
