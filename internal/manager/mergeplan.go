@@ -13,6 +13,7 @@ import (
 
 	"j-cicd/internal/config"
 	"j-cicd/internal/pipeline"
+	"j-cicd/internal/store"
 )
 
 // MergePlan is what `merge` would do for a pull request, worked out without
@@ -35,10 +36,15 @@ type MergePlan struct {
 	// MergesCleanly is whether the head merges into BaseCommit without
 	// conflicts.
 	MergesCleanly bool `json:"merges_cleanly"`
+	// With are the other projects of the repository tested too (--with).
+	With []string `json:"with,omitempty"`
 	// Steps are the steps of the config in the merged tree: what would run.
+	// Those of a With project follow, named <project>/<step>.
 	Steps []pipeline.PlanStep `json:"steps"`
 	// Deploy is whether the merge commit would be deployed after (--deploy).
-	Deploy   bool     `json:"deploy,omitempty"`
+	Deploy bool `json:"deploy,omitempty"`
+	// Warnings name the projects the PR changes that wouldn't be tested.
+	Warnings []string `json:"warnings,omitempty"`
 	Problems []string `json:"problems,omitempty"`
 }
 
@@ -46,9 +52,9 @@ type MergePlan struct {
 // comes back as a plan with Problems, not an error; errors are for what
 // stops it from being planned at all (a config that doesn't load, gh
 // failing).
-func PlanMerge(ctx context.Context, t Target, number int, method string, deploy bool, opts Options) (*MergePlan, error) {
+func PlanMerge(ctx context.Context, st *store.Store, t Target, number int, method string, deploy bool, opts Options) (*MergePlan, error) {
 	p := &MergePlan{Project: t.Name, PR: number, Method: method, Deploy: deploy, Steps: []pipeline.PlanStep{}}
-	m, err := setupMerge(ctx, t, number, opts)
+	m, err := setupMerge(ctx, st, t, number, opts)
 	if m != nil && m.cleanup != nil {
 		defer m.cleanup()
 	}
@@ -66,6 +72,7 @@ func PlanMerge(ctx context.Context, t Target, number int, method string, deploy 
 		return nil, err
 	}
 	p.Head, p.BaseCommit = m.head, m.base
+	p.With, p.Warnings = m.withNames(), m.warnings
 
 	tree, conflicts, err := mergeTree(ctx, m.dir, m.base, m.head)
 	switch {
@@ -77,7 +84,7 @@ func PlanMerge(ctx context.Context, t Target, number int, method string, deploy 
 	}
 	p.MergesCleanly = true
 
-	cfg, err := mergedConfig(ctx, m, tree)
+	cfg, err := mergedConfig(ctx, m, m.dir, m.configPath, m.prefix, tree)
 	if err != nil {
 		p.Problems = append(p.Problems, err.Error())
 		return p, nil
@@ -85,6 +92,17 @@ func PlanMerge(ctx context.Context, t Target, number int, method string, deploy 
 	p.Steps = append(p.Steps, pipeline.PlanSteps(cfg, nil)...)
 	if len(p.Steps) == 0 {
 		p.Problems = append(p.Problems, "the merged config has no steps:, so nothing would be tested before merging")
+	}
+	for _, s := range m.with {
+		cfg, err := mergedConfig(ctx, m, s.Dir, s.ConfigPath, s.prefix, tree)
+		if err == nil {
+			cfg, err = siblingSteps(s.Name, cfg)
+		}
+		if err != nil {
+			p.Problems = append(p.Problems, err.Error())
+			continue
+		}
+		p.Steps = append(p.Steps, pipeline.PlanSteps(cfg, nil)...)
 	}
 	return p, nil
 }
@@ -114,6 +132,9 @@ func (p *MergePlan) Describe() string {
 			fmt.Fprintf(&b, "  deploy:  then j-cicd deploy %s, pinned to the merge commit\n", p.Project)
 		}
 	}
+	for _, warning := range p.Warnings {
+		fmt.Fprintf(&b, "  WARNING: %s\n", warning)
+	}
 	for _, problem := range p.Problems {
 		fmt.Fprintf(&b, "  PROBLEM: %s\n", problem)
 	}
@@ -138,14 +159,15 @@ func mergeTree(ctx context.Context, dir, base, head string) (tree string, confli
 	return "", false, fmt.Errorf("git merge-tree: %s", strings.TrimSpace(stderr.String()+" "+err.Error()))
 }
 
-// mergedConfig loads the config as it would be in the merged tree, unless
+// mergedConfig loads the config of the project in dir (at prefix in its
+// repository) as it would be in the merged tree, unless
 // it lives outside the project (--config elsewhere), which is loaded as is.
-func mergedConfig(ctx context.Context, m *mergeSetup, tree string) (*config.Config, error) {
-	inside, err := filepath.Rel(m.dir, m.configPath)
+func mergedConfig(ctx context.Context, m *mergeSetup, dir, configPath, prefix, tree string) (*config.Config, error) {
+	inside, err := filepath.Rel(dir, configPath)
 	if err != nil || inside == ".." || strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
-		return config.Load(m.configPath, m.headRev)
+		return config.Load(configPath, m.headRev)
 	}
-	treePath := path.Join(m.prefix, filepath.ToSlash(inside))
+	treePath := path.Join(prefix, filepath.ToSlash(inside))
 	data, err := git(ctx, m.dir, "show", tree+":"+treePath)
 	if err != nil {
 		return nil, fmt.Errorf("the merged tree has no %s", treePath)

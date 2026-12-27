@@ -400,7 +400,9 @@ leaves builds running, and CLI-started runs show up in it too.
     plan, `rollbackplan.go` is `rollback --plan`, `merge.go` and
     `mergeplan.go` are `merge` and its plan (PR checks through
     `internal/github`, a trial merge in a throwaway worktree, `gh pr merge
-    --match-head-commit`, the merge lock), `background.go` is `Launch` (detached
+    --match-head-commit`, the merge lock), `siblings.go` finds the other
+    registered projects of the PR's repository (`merge --with`, and the
+    warning for one the PR changes), `background.go` is `Launch` (detached
     background run) and `Cancel`.
   - Structured failures: `pipeline.StageError`/`StageTracker` record
     stages, `failureOf` in `record.go` turns an error into the run's

@@ -17,7 +17,7 @@ import (
 var guideMustMention = []string{
 	"check", "build", "deploy", "merge", "rollback", "add", "remove", "list", "history", "logs", "cancel",
 	"init", "ui", "version", "guide",
-	"--plan", "-o", "-v", "-q", "--push", "--commit", "--ref", "--deploy", "--method",
+	"--plan", "-o", "-v", "-q", "--push", "--commit", "--ref", "--deploy", "--method", "--with",
 	"--tail", "--stage", "--grep", "--raw", "-f", "-n", "--checks", "--short",
 }
 

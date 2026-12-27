@@ -220,6 +220,8 @@ type RunPR struct {
 	// still have for the merge to go ahead).
 	Head   string `json:"head"`
 	Method string `json:"method"`
+	// With are the other projects of the repository whose steps ran too.
+	With []string `json:"with,omitempty"`
 	// Merged is whether GitHub merged it; MergeCommit is the commit that
 	// produced on Base.
 	Merged      bool   `json:"merged"`

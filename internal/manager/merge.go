@@ -43,7 +43,8 @@ const (
 // that moved is fetched and tested again, up to maxBaseRetries times. The
 // project directory, its checkout and local branches are never touched.
 // Merges of one project run one at a time (see waitForMergeTurn); a
-// deploy after the merge isn't part of it.
+// deploy after the merge isn't part of it. The steps of the projects in
+// opts.With run on the same merge, after t's own.
 //
 // Problems with the PR itself (closed, draft, from a fork, conflicting,
 // aimed at a branch other than the one the project releases) are refused
@@ -52,7 +53,7 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 	if !github.ValidMethod(method) {
 		return store.Run{}, fmt.Errorf("unknown merge method %q (merge, squash or rebase)", method)
 	}
-	m, err := setupMerge(ctx, t, number, opts)
+	m, err := setupMerge(ctx, st, t, number, opts)
 	if m != nil && m.cleanup != nil {
 		defer m.cleanup()
 	}
@@ -69,8 +70,11 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 		Config:   m.configPath,
 		Revision: headRev,
 		PR: &store.RunPR{Number: number, Title: pr.Title, URL: pr.URL, Base: pr.BaseRefName,
-			BaseCommit: base, Head: head, Method: method},
+			BaseCommit: base, Head: head, Method: method, With: m.withNames()},
 	}, opts, what, func(env *runEnv) error {
+		for _, w := range m.warnings {
+			env.warnf("%s", w)
+		}
 		unlock, err := waitForMergeTurn(ctx, st, t.Name, m, env)
 		if err != nil {
 			return err
@@ -167,6 +171,13 @@ func tryMerge(ctx context.Context, st *store.Store, project string, m *mergeSetu
 		err = pipeline.NewStageError(pipeline.KindMerge, mergeStageTrial,
 			fmt.Errorf("the merged config has no steps:, so nothing would be tested before merging PR #%d; nothing was merged", m.pr.Number))
 	}
+	var siblings []siblingRun
+	if err == nil {
+		if siblings, err = prepareSiblings(m, snapDir); err != nil {
+			prep.cleanup()
+			err = pipeline.NewStageError(pipeline.KindMerge, mergeStageTrial, fmt.Errorf("%w; nothing was merged", err))
+		}
+	}
 	env.tracker.End(err)
 	if err != nil {
 		return err
@@ -175,6 +186,9 @@ func tryMerge(ctx context.Context, st *store.Store, project string, m *mergeSetu
 
 	opts.StepsOnly = true
 	if err := execute(ctx, prep, opts, env); err != nil {
+		return err
+	}
+	if err := runSiblings(ctx, siblings, snapDir, m.headRev, opts, env); err != nil {
 		return err
 	}
 
@@ -196,15 +210,25 @@ type mergeSetup struct {
 	// wantBase is the branch PRs must merge into: the config's branch:, else
 	// the repository's default branch.
 	wantBase   string
-	head, base string // full SHAs
-	headRev    string // short
-	cleanup    func() // deletes the fetched PR ref
+	head, base string    // full SHAs
+	headRev    string    // short
+	cleanup    func()    // deletes the fetched PR ref
+	with       []sibling // the other projects to test
+	warnings   []string
+}
+
+func (m *mergeSetup) withNames() []string {
+	var names []string
+	for _, s := range m.with {
+		names = append(names, s.Name)
+	}
+	return names
 }
 
 // setupMerge looks the PR up, refuses one that shouldn't be merged, and
 // fetches it and its base. On a refusal (ErrRefused) the returned setup
 // holds whatever was learned before it, for a plan to show.
-func setupMerge(ctx context.Context, t Target, number int, opts Options) (*mergeSetup, error) {
+func setupMerge(ctx context.Context, st *store.Store, t Target, number int, opts Options) (*mergeSetup, error) {
 	dir, configPath, err := absPaths(t)
 	if err != nil {
 		return nil, err
@@ -247,7 +271,7 @@ func setupMerge(ctx context.Context, t Target, number int, opts Options) (*merge
 		return m, err
 	}
 	m.headRev = short(m.head)
-	return m, nil
+	return m, setupSiblings(ctx, st, t, m, opts.With)
 }
 
 // CheckMergeDeploy refuses `merge --deploy` for a project whose merge
