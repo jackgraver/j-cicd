@@ -14,7 +14,8 @@ table. Prefer asking the tool over remembering: `j-cicd <command> --plan`,
   already said to deploy; `j-cicd deploy <name> --plan` shows what would ship.
 - Merge a PR: `j-cicd merge <name> <pr> -o brief`, never `gh pr merge` or the
   GitHub UI. It tests the PR merged into its base and merges only if that
-  passes.
+  passes. If it warns that the PR also changes another project, add
+  `--with <project>`.
 - Check work before merging: `j-cicd check <name> --ref <branch> -o brief`.
 - `-o brief` prints one line on success and only the failure object on
   failure: read `failure.tail` first, then the commands in `next`.
@@ -233,12 +234,24 @@ every merge. It:
    pass; a conflict with it fails the trial. A base that moves again, or a
    push to the PR, fails with nothing merged: run it again.
 
+A repository can hold several projects (`app/` and `agent/`, each registered
+with its own config), and `merge <name>` runs only `<name>`'s steps. When the
+PR changes files of another registered project, the merge and its `--plan`
+warn (`warnings` in the plan's JSON) and name it: add `--with <project>`
+(repeatable) to run that project's steps on the same merge too, after
+`<name>`'s, before anything is merged. Don't run a separate `check` for it:
+that tests the branch, not the merge. Its stages are named
+`<project>/<step>`, it starts from a clean checkout, and `reuse:` doesn't
+apply to its steps. A file belongs to the project with the deepest directory
+containing it; a project sharing `<name>`'s own directory is only warned
+about when its config file changes. `--deploy` still deploys only `<name>`.
+
 `merge --plan` shows the PR, its head, the base commit, whether it merges
 cleanly and the steps that would run. `--method merge|squash|rebase` picks
 how GitHub merges (default `merge`); branch protection that makes GitHub
 wait (reviews, required checks, a merge queue) fails the stage saying the
 PR wasn't merged. The run is recorded as kind `merge` with a `pr` object
-(`number`, `base`, `base_commit`, `head`, `method`, `merged`,
+(`number`, `base`, `base_commit`, `head`, `method`, `with`, `merged`,
 `merge_commit`).
 
 `merge --deploy` deploys the merge commit straight after, as `deploy` would

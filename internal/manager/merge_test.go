@@ -327,12 +327,12 @@ func TestMergeWithoutBranchNeedsDefaultBranch(t *testing.T) {
 }
 
 func TestPlanMergeShowsMergedStepsAndRunsNothing(t *testing.T) {
-	_, target, origin, _ := remoteRepo(t)
+	st, target, origin, _ := remoteRepo(t)
 	pr := openPR(t, origin, 9, map[string]string{"pr.txt": "x\n"})
 	pushToMain(t, origin, "merged.txt")
 	gh := &fakeGitHub{pr: pr}
 
-	plan, err := PlanMerge(context.Background(), target, 9, github.MethodMerge, true, Options{GitHub: gh})
+	plan, err := PlanMerge(context.Background(), st, target, 9, github.MethodMerge, true, Options{GitHub: gh})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,11 +354,11 @@ func TestPlanMergeShowsMergedStepsAndRunsNothing(t *testing.T) {
 }
 
 func TestPlanMergeReportsProblems(t *testing.T) {
-	_, target, origin, _ := remoteRepo(t)
+	st, target, origin, _ := remoteRepo(t)
 	pr := openPR(t, origin, 4, map[string]string{"merged.txt": "the PR's version\n"})
 	mergeOnOrigin(t, origin)
 
-	plan, err := PlanMerge(context.Background(), target, 4, github.MethodMerge, false, Options{GitHub: &fakeGitHub{pr: pr}})
+	plan, err := PlanMerge(context.Background(), st, target, 4, github.MethodMerge, false, Options{GitHub: &fakeGitHub{pr: pr}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func TestPlanMergeReportsProblems(t *testing.T) {
 	}
 
 	pr.IsDraft = true
-	plan, err = PlanMerge(context.Background(), target, 4, github.MethodMerge, false, Options{GitHub: &fakeGitHub{pr: pr}})
+	plan, err = PlanMerge(context.Background(), st, target, 4, github.MethodMerge, false, Options{GitHub: &fakeGitHub{pr: pr}})
 	if err != nil {
 		t.Fatal(err)
 	}
