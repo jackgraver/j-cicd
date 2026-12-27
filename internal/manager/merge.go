@@ -210,13 +210,11 @@ type mergeSetup struct {
 	// wantBase is the branch PRs must merge into: the config's branch:, else
 	// the repository's default branch.
 	wantBase   string
-	head, base string // full SHAs
-	headRev    string // short
-	cleanup    func() // deletes the fetched PR ref
-	// with are the other projects to test, and warnings what to say about
-	// those the PR changes that aren't among them.
-	with     []sibling
-	warnings []string
+	head, base string    // full SHAs
+	headRev    string    // short
+	cleanup    func()    // deletes the fetched PR ref
+	with       []sibling // the other projects to test
+	warnings   []string
 }
 
 func (m *mergeSetup) withNames() []string {

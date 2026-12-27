@@ -20,7 +20,7 @@ type sibling struct {
 	prefix string
 }
 
-func (s sibling) configFile() string { return repoPath(s.prefix, s.Dir, s.ConfigPath) }
+func (s sibling) configFile() string { return pathInRepo(s.prefix, s.Dir, s.ConfigPath) }
 
 func (s sibling) where() string {
 	if s.prefix == "" {
@@ -29,9 +29,7 @@ func (s sibling) where() string {
 	return s.prefix + "/"
 }
 
-// repoPath is file, on disk under (or near) dir, as a path inside the
-// repository dir is at prefix in.
-func repoPath(prefix, dir, file string) string {
+func pathInRepo(prefix, dir, file string) string {
 	rel, err := filepath.Rel(dir, file)
 	if err != nil {
 		return file
@@ -39,9 +37,8 @@ func repoPath(prefix, dir, file string) string {
 	return path.Join(prefix, filepath.ToSlash(rel))
 }
 
-// findSiblings returns the registered projects that share m's repository
-// (from any of its worktrees), without t itself. A project whose directory
-// is gone or isn't in git is not one.
+// findSiblings skips a registered project whose directory is gone or isn't
+// in git, rather than failing the merge over it.
 func findSiblings(ctx context.Context, st *store.Store, t Target, m *mergeSetup) ([]sibling, error) {
 	projects, err := st.Projects()
 	if err != nil {
@@ -60,7 +57,7 @@ func findSiblings(ctx context.Context, st *store.Store, t Target, m *mergeSetup)
 		s := sibling{Target: TargetFor(p), prefix: prefix}
 		// The target may be a path to a registered project's directory in
 		// another worktree, under another name.
-		if p.Name == t.Name || (prefix == m.prefix && s.configFile() == repoPath(m.prefix, m.dir, m.configPath)) {
+		if p.Name == t.Name || (prefix == m.prefix && s.configFile() == pathInRepo(m.prefix, m.dir, m.configPath)) {
 			continue
 		}
 		found = append(found, s)
@@ -68,8 +65,7 @@ func findSiblings(ctx context.Context, st *store.Store, t Target, m *mergeSetup)
 	return found, nil
 }
 
-// repoOf identifies dir's repository, the same for all its worktrees, and
-// dir's path inside it.
+// repoOf's repo is the same for all worktrees of a repository.
 func repoOf(ctx context.Context, dir string) (repo, prefix string, err error) {
 	out, err := git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-prefix")
 	if err != nil {
@@ -79,8 +75,6 @@ func repoOf(ctx context.Context, dir string) (repo, prefix string, err error) {
 	return repo, strings.TrimSuffix(prefix, "/"), nil
 }
 
-// pickSiblings returns the siblings named by --with, once each and in the
-// order given, and refuses a name that isn't one.
 func pickSiblings(st *store.Store, t Target, all []sibling, names []string) ([]sibling, error) {
 	var picked []sibling
 	for _, name := range names {
@@ -102,9 +96,8 @@ func pickSiblings(st *store.Store, t Target, all []sibling, names []string) ([]s
 	return picked, nil
 }
 
-// touchedSiblings returns the siblings the changed files belong to. A file
-// belongs to the projects with the deepest directory containing it. Those
-// sharing the target's own directory would be touched by every PR, so they
+// touchedSiblings counts a file as belonging to the projects with the
+// deepest directory containing it. Those sharing the target's own directory would be touched by every PR, so they
 // count only when their config changes.
 func touchedSiblings(all []sibling, targetPrefix string, files []string) []sibling {
 	touched := map[string]bool{}
@@ -138,8 +131,6 @@ func within(prefix, file string) bool {
 	return prefix == "" || strings.HasPrefix(file, prefix+"/")
 }
 
-// setupSiblings fills in m.with, and m.warnings for the projects the PR
-// changes that the merge won't test.
 func setupSiblings(ctx context.Context, st *store.Store, t Target, m *mergeSetup, names []string) error {
 	all, err := findSiblings(ctx, st, t, m)
 	if err != nil {
@@ -152,7 +143,7 @@ func setupSiblings(ctx context.Context, st *store.Store, t Target, m *mergeSetup
 		return nil
 	}
 	// Three dots: what the PR changes, not what its base gained since.
-	// --no-renames: otherwise a file moved out of a project is not listed there.
+	// --no-renames: a file moved out of a project counts as a change to it.
 	out, err := git(ctx, m.dir, "diff", "--name-only", "--no-renames", "--no-relative", "-z", m.base+"..."+m.head)
 	if err != nil {
 		m.warnings = append(m.warnings, fmt.Sprintf("couldn't tell whether PR #%d changes other projects in this repository: %v", m.pr.Number, err))
@@ -170,8 +161,8 @@ func setupSiblings(ctx context.Context, st *store.Store, t Target, m *mergeSetup
 
 // siblingSteps is cfg with its steps (and groups) named after the project,
 // so they can't be mistaken for the target's in the run's stages. They
-// always run: a pass is looked up in the history of the project a run
-// belongs to, and this run isn't the sibling's.
+// aren't reusable: a pass recorded in the target's run could be taken for
+// one of the target's own steps, since a reuse key doesn't name the project.
 func siblingSteps(name string, cfg *config.Config) (*config.Config, error) {
 	if len(cfg.Steps) == 0 {
 		return nil, fmt.Errorf("the merged config of %s has no steps:, so --with %s would test nothing", name, name)
@@ -189,7 +180,6 @@ func siblingSteps(name string, cfg *config.Config) (*config.Config, error) {
 	return &named, nil
 }
 
-// siblingRun is a sibling's steps, ready to run in the trial checkout.
 type siblingRun struct {
 	name, dir string
 	cfg       *config.Config
@@ -211,9 +201,8 @@ func prepareSiblings(m *mergeSetup, snapDir string) ([]siblingRun, error) {
 	return runs, nil
 }
 
-// runSiblings runs each project's steps in the trial checkout at snapDir,
-// first putting it back to the merge result, so no project passes thanks to
-// what another's steps left behind.
+// runSiblings resets the checkout before each project, so none passes thanks
+// to what another's steps left behind.
 func runSiblings(ctx context.Context, runs []siblingRun, snapDir, revision string, opts Options, env *runEnv) error {
 	for _, r := range runs {
 		if err := resetCheckout(ctx, snapDir); err != nil {

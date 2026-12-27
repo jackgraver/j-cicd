@@ -68,7 +68,6 @@ func TestMergeWithRunsTheOtherProjectsSteps(t *testing.T) {
 	}
 }
 
-// failOn fails the commands containing cmd.
 type failOn struct {
 	recordingRunner
 	cmd string
