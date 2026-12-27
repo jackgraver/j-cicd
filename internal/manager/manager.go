@@ -46,6 +46,9 @@ type Options struct {
 	// NoReuse runs every step, even one with an earlier pass to reuse
 	// (reuse: in the config). Its passes are still recorded.
 	NoReuse bool
+	// With names other registered projects of the same repository whose
+	// steps Merge runs too.
+	With []string
 	// Echo, if set, also receives everything written to the run log (the
 	// CLI passes stderr so a foreground run is visible as it happens).
 	Echo io.Writer

@@ -43,7 +43,8 @@ const (
 // that moved is fetched and tested again, up to maxBaseRetries times. The
 // project directory, its checkout and local branches are never touched.
 // Merges of one project run one at a time (see waitForMergeTurn); a
-// deploy after the merge isn't part of it.
+// deploy after the merge isn't part of it. The steps of the projects in
+// opts.With run on the same merge, after t's own.
 //
 // Problems with the PR itself (closed, draft, from a fork, conflicting,
 // aimed at a branch other than the one the project releases) are refused
@@ -52,7 +53,7 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 	if !github.ValidMethod(method) {
 		return store.Run{}, fmt.Errorf("unknown merge method %q (merge, squash or rebase)", method)
 	}
-	m, err := setupMerge(ctx, t, number, opts)
+	m, err := setupMerge(ctx, st, t, number, opts)
 	if m != nil && m.cleanup != nil {
 		defer m.cleanup()
 	}
@@ -69,8 +70,11 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 		Config:   m.configPath,
 		Revision: headRev,
 		PR: &store.RunPR{Number: number, Title: pr.Title, URL: pr.URL, Base: pr.BaseRefName,
-			BaseCommit: base, Head: head, Method: method},
+			BaseCommit: base, Head: head, Method: method, With: m.withNames()},
 	}, opts, what, func(env *runEnv) error {
+		for _, w := range m.warnings {
+			env.warnf("%s", w)
+		}
 		unlock, err := waitForMergeTurn(ctx, st, t.Name, m, env)
 		if err != nil {
 			return err
@@ -167,6 +171,13 @@ func tryMerge(ctx context.Context, st *store.Store, project string, m *mergeSetu
 		err = pipeline.NewStageError(pipeline.KindMerge, mergeStageTrial,
 			fmt.Errorf("the merged config has no steps:, so nothing would be tested before merging PR #%d; nothing was merged", m.pr.Number))
 	}
+	var siblings []siblingRun
+	if err == nil {
+		if siblings, err = prepareSiblings(m, snapDir); err != nil {
+			prep.cleanup()
+			err = pipeline.NewStageError(pipeline.KindMerge, mergeStageTrial, fmt.Errorf("%w; nothing was merged", err))
+		}
+	}
 	env.tracker.End(err)
 	if err != nil {
 		return err
@@ -175,6 +186,9 @@ func tryMerge(ctx context.Context, st *store.Store, project string, m *mergeSetu
 
 	opts.StepsOnly = true
 	if err := execute(ctx, prep, opts, env); err != nil {
+		return err
+	}
+	if err := runSiblings(ctx, siblings, snapDir, m.headRev, opts, env); err != nil {
 		return err
 	}
 
@@ -196,15 +210,25 @@ type mergeSetup struct {
 	// wantBase is the branch PRs must merge into: the config's branch:, else
 	// the repository's default branch.
 	wantBase   string
-	head, base string // full SHAs
-	headRev    string // short
-	cleanup    func() // deletes the fetched PR ref
+	head, base string    // full SHAs
+	headRev    string    // short
+	cleanup    func()    // deletes the fetched PR ref
+	with       []sibling // the other projects to test
+	warnings   []string
+}
+
+func (m *mergeSetup) withNames() []string {
+	var names []string
+	for _, s := range m.with {
+		names = append(names, s.Name)
+	}
+	return names
 }
 
 // setupMerge looks the PR up, refuses one that shouldn't be merged, and
 // fetches it and its base. On a refusal (ErrRefused) the returned setup
 // holds whatever was learned before it, for a plan to show.
-func setupMerge(ctx context.Context, t Target, number int, opts Options) (*mergeSetup, error) {
+func setupMerge(ctx context.Context, st *store.Store, t Target, number int, opts Options) (*mergeSetup, error) {
 	dir, configPath, err := absPaths(t)
 	if err != nil {
 		return nil, err
@@ -230,7 +254,7 @@ func setupMerge(ctx context.Context, t Target, number int, opts Options) (*merge
 		m.prs = github.CLI{Repo: repo, Dir: dir}
 	}
 
-	if m.pr, err = m.prs.View(ctx, number); err != nil {
+	if err := viewPushedPR(ctx, m, number, opts); err != nil {
 		return m, err
 	}
 	if m.wantBase = cfg.Branch; m.wantBase == "" {
@@ -247,7 +271,69 @@ func setupMerge(ctx context.Context, t Target, number int, opts Options) (*merge
 		return m, err
 	}
 	m.headRev = short(m.head)
-	return m, nil
+	return m, setupSiblings(ctx, st, t, m, opts.With)
+}
+
+// Variables so tests don't wait.
+var (
+	headPollInterval = 2 * time.Second
+	headWaitTimeout  = 30 * time.Second
+)
+
+// viewPushedPR reads the PR into m.pr, waiting for GitHub to catch up with a
+// push to its branch: until then the PR's head, its refs/pull ref and whether
+// it conflicts can all describe the commit before the push.
+func viewPushedPR(ctx context.Context, m *mergeSetup, number int, opts Options) error {
+	deadline := time.Now().Add(headWaitTimeout)
+	for waited := false; ; waited = true {
+		pr, err := m.prs.View(ctx, number)
+		if err != nil {
+			return err
+		}
+		m.pr = pr
+		if pr.State != "OPEN" || pr.IsCrossRepository || pr.HeadRefOid == "" {
+			return nil // refused by mergeable; a fork's branch isn't on this remote
+		}
+		pushed, err := remoteBranchCommit(ctx, m.dir, m.remote, pr.HeadRefName)
+		if err != nil {
+			return fmt.Errorf("reading PR #%d's branch: %w", number, err)
+		}
+		if pushed == pr.HeadRefOid {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("%w: GitHub still has PR #%d at %s, but its branch %s is at %s: run the merge again once the PR shows that commit",
+				ErrRefused, number, short(pr.HeadRefOid), pr.HeadRefName, short(pushed))
+		}
+		if !waited {
+			out := opts.Echo
+			if out == nil {
+				out = opts.Progress
+			}
+			if out != nil {
+				fmt.Fprintf(out, "waiting for GitHub to update PR #%d from %s to %s, the commit pushed to %s\n", number, short(pr.HeadRefOid), short(pushed), pr.HeadRefName)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(headPollInterval):
+		}
+	}
+}
+
+func remoteBranchCommit(ctx context.Context, dir, remote, branch string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	out, err := gitWith(ctx, dir, fetchEnv(ctx, dir), "ls-remote", remote, "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	commit, _, _ := strings.Cut(out, "\t")
+	if commit == "" {
+		return "", fmt.Errorf("%s has no branch %s", remote, branch)
+	}
+	return commit, nil
 }
 
 // CheckMergeDeploy refuses `merge --deploy` for a project whose merge
@@ -327,7 +413,8 @@ func mergeable(pr github.PR, wantBase string, fromConfig bool) error {
 func prRef(number int) string { return fmt.Sprintf("refs/j-cicd/pull/%d", number) }
 
 // fetchPR fetches the PR's base branch (as the usual remote-tracking ref)
-// and its head, and returns both commits. The head must be the one GitHub
+// and its head, and returns both commits. The head comes from the PR's
+// branch, since refs/pull/N/head can lag a push, and must be the one GitHub
 // reported, so a push in between can't swap in something else.
 func fetchPR(ctx context.Context, dir, remote string, pr github.PR) (head, base string, cleanup func(), err error) {
 	baseRef := "refs/remotes/" + remote + "/" + pr.BaseRefName
@@ -339,7 +426,7 @@ func fetchPR(ctx context.Context, dir, remote string, pr github.PR) (head, base 
 	defer cancel()
 	if _, err := gitWith(fctx, dir, fetchEnv(ctx, dir), "fetch", "--quiet", "--no-tags", remote,
 		"+refs/heads/"+pr.BaseRefName+":"+baseRef,
-		fmt.Sprintf("+refs/pull/%d/head:%s", pr.Number, headRef)); err != nil {
+		"+refs/heads/"+pr.HeadRefName+":"+headRef); err != nil {
 		return "", "", nil, fmt.Errorf("fetching PR #%d and %s from %s: %w", pr.Number, pr.BaseRefName, remote, err)
 	}
 	cleanup = func() {
@@ -436,13 +523,11 @@ func trialMerge(ctx context.Context, snapDir string, m *mergeSetup, env *runEnv)
 func mergeOnGitHub(ctx context.Context, dir, remote string, prs PullRequests, pr github.PR, method, head, base string, env *runEnv) error {
 	fail := func(err error) error { return pipeline.NewStageError(pipeline.KindMerge, mergeStageGitHub, err) }
 
-	lctx, cancel := context.WithTimeout(ctx, fetchTimeout)
-	defer cancel()
-	out, err := gitWith(lctx, dir, fetchEnv(ctx, dir), "ls-remote", "--exit-code", remote, "refs/heads/"+pr.BaseRefName)
+	now, err := remoteBranchCommit(ctx, dir, remote, pr.BaseRefName)
 	if err != nil {
 		return fail(fmt.Errorf("reading %s/%s before merging: %w; nothing was merged", remote, pr.BaseRefName, err))
 	}
-	if now, _, _ := strings.Cut(out, "\t"); now != base {
+	if now != base {
 		return fail(&baseMovedError{remote: remote, branch: pr.BaseRefName, pr: pr.Number, was: base, now: now})
 	}
 

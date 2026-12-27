@@ -11,13 +11,15 @@ import (
 	cli "github.com/jackgraver/j-cli"
 	"j-cicd/internal/github"
 	"j-cicd/internal/manager"
+	"j-cicd/internal/store"
 )
 
 // mergeOpts is `merge`'s own flags, and the PR its Validate parsed.
 type mergeOpts struct {
-	Method  string `flag:"method" value:"merge|squash|rebase" help:"how GitHub merges it"`
-	Deploy  bool   `flag:"deploy" help:"after merging, deploy the merge commit (as j-cicd deploy does); needs branch: and deploy: in the config"`
-	NoReuse bool   `flag:"no-reuse" help:"run every step, even one whose earlier pass on the same tree its reuse: would accept (its passes are still recorded)"`
+	Method  string   `flag:"method" value:"merge|squash|rebase" help:"how GitHub merges it"`
+	Deploy  bool     `flag:"deploy" help:"after merging, deploy the merge commit (as j-cicd deploy does); needs branch: and deploy: in the config"`
+	With    []string `flag:"with" value:"project" help:"also run the steps of this registered project of the same repository on the merge (repeatable)"`
+	NoReuse bool     `flag:"no-reuse" help:"run every step, even one whose earlier pass on the same tree its reuse: would accept (its passes are still recorded)"`
 
 	// dir is the project ("" for the current directory) and number the
 	// pull request, from the positionals.
@@ -62,10 +64,10 @@ func cmdMerge(ctx context.Context, inv *invocation, o *mergeOpts) error {
 	}
 
 	if inv.plan.Plan {
-		return mergePlan(ctx, inv, target, o)
+		return mergePlan(ctx, inv, st, target, o)
 	}
 
-	opts := manager.Options{NoReuse: o.NoReuse}
+	opts := manager.Options{NoReuse: o.NoReuse, With: o.With}
 	opts.Echo, opts.Progress = inv.outputMode()
 	run, err := manager.Merge(ctx, st, target, o.number, o.Method, opts)
 	if err != nil && run.ID == "" {
@@ -97,8 +99,8 @@ func cmdMerge(ctx context.Context, inv *invocation, o *mergeOpts) error {
 
 // mergePlan is `merge --plan`: what the merge would do, touching nothing.
 // Exit 1 when it would be refused, like `deploy --plan`.
-func mergePlan(ctx context.Context, inv *invocation, target manager.Target, o *mergeOpts) error {
-	plan, err := manager.PlanMerge(ctx, target, o.number, o.Method, o.Deploy, manager.Options{})
+func mergePlan(ctx context.Context, inv *invocation, st *store.Store, target manager.Target, o *mergeOpts) error {
+	plan, err := manager.PlanMerge(ctx, st, target, o.number, o.Method, o.Deploy, manager.Options{With: o.With})
 	if err != nil {
 		return inv.planFailed(err, "")
 	}
