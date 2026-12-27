@@ -250,9 +250,7 @@ func setupMerge(ctx context.Context, t Target, number int, opts Options) (*merge
 	return m, nil
 }
 
-// GitHub updates a PR a moment after its branch is pushed. A PR that is
-// behind its branch is read again every headPollInterval, for up to
-// headWaitTimeout. Variables so tests don't wait.
+// Variables so tests don't wait.
 var (
 	headPollInterval = 2 * time.Second
 	headWaitTimeout  = 30 * time.Second
@@ -260,8 +258,7 @@ var (
 
 // viewPushedPR reads the PR into m.pr, waiting for GitHub to catch up with a
 // push to its branch: until then the PR's head, its refs/pull ref and whether
-// it conflicts all describe the commit before the push. The branch itself is
-// always current.
+// it conflicts can all describe the commit before the push.
 func viewPushedPR(ctx context.Context, m *mergeSetup, number int, opts Options) error {
 	deadline := time.Now().Add(headWaitTimeout)
 	for waited := false; ; waited = true {

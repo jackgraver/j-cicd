@@ -296,9 +296,7 @@ func TestMergeQueuedIsNotMerged(t *testing.T) {
 	}
 }
 
-// Right after a push GitHub still describes the PR as it was before: the old
-// head (in refs/pull too) and its conflicts. The merge waits for the pushed
-// commit and tests that.
+// Right after a push GitHub can still report the PR's old head and conflicts.
 func TestMergeWaitsForGitHubToSeeAPush(t *testing.T) {
 	quickHeadWait(t, time.Minute)
 	st, target, origin, _ := remoteRepo(t)
