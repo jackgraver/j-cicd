@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	cli "github.com/jackgraver/j-cli"
+	cliguide "github.com/jackgraver/j-cli/guide"
 	"j-cicd/internal/guide"
 	"j-cicd/internal/store"
 )
@@ -37,7 +38,7 @@ func TestRunIsGone(t *testing.T) {
 }
 
 func TestGuideShort(t *testing.T) {
-	short := guide.Short()
+	short := cliguide.Short(guide.Text())
 	if !strings.Contains(short, "## Short version") || strings.Contains(short, "## Rules") {
 		t.Errorf("short guide should hold only the summary:\n%s", short)
 	}

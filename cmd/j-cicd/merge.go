@@ -18,7 +18,7 @@ import (
 type mergeOpts struct {
 	Method  string   `flag:"method" value:"merge|squash|rebase" help:"how GitHub merges it"`
 	Deploy  bool     `flag:"deploy" help:"after merging, deploy the merge commit (as j-cicd deploy does); needs branch: and deploy: in the config"`
-	With    []string `flag:"with" value:"project" help:"also run the steps of this registered project of the same repository on the merge (repeatable)"`
+	With    []string `flag:"with" value:"project" help:"also run the steps of this registered project of the same repository on the merge"`
 	NoReuse bool     `flag:"no-reuse" help:"run every step, even one whose earlier pass on the same tree its reuse: would accept (its passes are still recorded)"`
 
 	// dir is the project ("" for the current directory) and number the

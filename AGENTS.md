@@ -295,9 +295,9 @@ leaves builds running, and CLI-started runs show up in it too.
     `rollback`) plus `init` and `version`: each an options struct with
     `flag:` tags (plus `Validate` where flags interact) and a run function,
     every `--plan` (`showPlan`), and the reporting of a finished run.
-    `merge.go` is `merge`; `guide.go` is `guide` and generates the guide's
-    command reference from the table. The JSON objects are
-    `internal/report`.
+    `merge.go` is `merge`; `guide` is j-cli's `guide.Command`, which
+    generates the guide's command reference from the table. The JSON
+    objects are `internal/report`.
 - `cmd/j-cicd-agent/` — `package main` for the VPS agent, same
   `main.go`/`app.go`/`commands.go` split, the same "only `app.go` exits"
   rule (so the deploy lock is always released) and the same kind of command

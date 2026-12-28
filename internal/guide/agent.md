@@ -3,7 +3,8 @@
 j-cicd builds, tests, pushes and deploys registered projects. This guide is
 compiled into the binary you are running, so it matches this version; its
 command reference at the end is generated from the binary's own command
-table. Prefer asking the tool over remembering: `j-cicd <command> --plan`,
+table (`j-cicd guide --json` prints just the reference, as JSON). Prefer
+asking the tool over remembering: `j-cicd <command> --plan`,
 `j-cicd <command> -h`, `j-cicd logs`.
 
 ## Short version

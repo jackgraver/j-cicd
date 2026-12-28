@@ -8,7 +8,9 @@ import (
 	"syscall"
 
 	cli "github.com/jackgraver/j-cli"
+	cliguide "github.com/jackgraver/j-cli/guide"
 	"j-cicd/internal/github"
+	"j-cicd/internal/guide"
 	"j-cicd/internal/store"
 )
 
@@ -66,11 +68,14 @@ func commands() []*command {
 
 		newCommand(command{Name: "init", Group: groupSetup, Args: "[project-dir]", MaxArgs: 1,
 			Summary: "scaffold a starter .cicd.yaml in project-dir"}, initOpts{}, cmdInit),
-		newCommand(command{Name: "guide", Group: groupSetup,
-			Summary: "print the operating guide for AI agents (matches this version)"}, guideOpts{}, cmdGuide),
+		cliguide.Command(command{Group: groupSetup}, guideDoc()),
 		newCommand(command{Name: "version", Group: groupSetup,
 			Summary: "print the j-cicd version"}, noOpts{}, cmdVersion),
 	}
+}
+
+func guideDoc() cliguide.Doc {
+	return cliguide.Doc{Text: guide.Text(), Version: version}
 }
 
 const helpIntro = `j-cicd - build, test and ship your projects from one place
