@@ -24,6 +24,37 @@ func fetchEnv(ctx context.Context, dir string) []string {
 	return []string{"GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=30"}
 }
 
+// fetchTimeout bounds a fetch, retries included, so an unreachable remote
+// fails the run rather than hanging it.
+const fetchTimeout = 2 * time.Minute
+
+const (
+	fetchAttempts   = 5
+	fetchRetryPause = 200 * time.Millisecond
+)
+
+// fetch fetches refspecs from remote into the repository containing dir. Git
+// fails a fetch when another one (a merge's deploy, a person, an agent in
+// another worktree) updates the same ref while it runs, so that is retried.
+func fetch(ctx context.Context, dir, remote string, refspecs ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	// Untranslated messages: this and resolveRelease match on their text.
+	env := append(fetchEnv(ctx, dir), "LC_ALL=C")
+	args := append([]string{"fetch", "--quiet", "--no-tags", remote}, refspecs...)
+	for attempt := 1; ; attempt++ {
+		_, err := gitWith(ctx, dir, env, args...)
+		if err == nil || attempt == fetchAttempts || !strings.Contains(err.Error(), "cannot lock ref") {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(fetchRetryPause):
+		}
+	}
+}
+
 // git runs a git command in dir and returns its trimmed stdout, with
 // stderr folded into the error.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
