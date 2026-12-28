@@ -72,7 +72,8 @@ and `remove` takes only a registered name.
   normally `origin`), so a PR merged on GitHub ships without anyone pulling.
   The main checkout's state doesn't matter; never pull, merge, rebase or
   fast-forward it to deploy. A failed fetch fails the run rather than
-  building something stale. Local commits missing from the remote are left
+  building something stale (one that only collided with another fetch of
+  the same branch is retried first). Local commits missing from the remote are left
   out with a warning. Only a branch that tracks nothing, or `remote: none`,
   builds the local branch, and then the plan warns if it's behind.
 - `build` of a project with `branch:` builds that branch too, from a clean

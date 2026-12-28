@@ -39,10 +39,6 @@ func (r *release) source() string {
 	return "the local branch " + r.branch
 }
 
-// fetchTimeout bounds the fetch of a remote release branch, so an
-// unreachable remote fails the run rather than hanging it.
-const fetchTimeout = 2 * time.Minute
-
 // resolveRelease finds the commit a release builds in the repository
 // containing dir. Without a remote that's the local branch's tip, read from
 // refs only, so what's checked out and any uncommitted changes don't
@@ -60,12 +56,10 @@ func resolveRelease(ctx context.Context, dir, branch, setting, pin string) (*rel
 	ref := "refs/heads/" + branch
 	if remote != "" {
 		ref = "refs/remotes/" + remote + "/" + branch
-		fctx, cancel := context.WithTimeout(ctx, fetchTimeout)
-		defer cancel()
 		if _, err := git(ctx, dir, "check-ref-format", ref); err != nil {
 			return nil, fmt.Errorf("branch %q with remote %q is not a valid ref name", branch, remote)
 		}
-		if _, err := gitWith(fctx, dir, fetchEnv(ctx, dir), "fetch", "--quiet", "--no-tags", remote, "+refs/heads/"+branch+":"+ref); err != nil {
+		if err := fetch(ctx, dir, remote, "+refs/heads/"+branch+":"+ref); err != nil {
 			if strings.Contains(err.Error(), "couldn't find remote ref") {
 				return nil, fmt.Errorf("release branch %q doesn't exist on remote %q: fix branch: in the config", branch, remote)
 			}

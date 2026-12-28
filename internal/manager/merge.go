@@ -422,9 +422,7 @@ func fetchPR(ctx context.Context, dir, remote string, pr github.PR) (head, base 
 		return "", "", nil, fmt.Errorf("base branch %q with remote %q is not a valid ref name", pr.BaseRefName, remote)
 	}
 	headRef := prRef(pr.Number)
-	fctx, cancel := context.WithTimeout(ctx, fetchTimeout)
-	defer cancel()
-	if _, err := gitWith(fctx, dir, fetchEnv(ctx, dir), "fetch", "--quiet", "--no-tags", remote,
+	if err := fetch(ctx, dir, remote,
 		"+refs/heads/"+pr.BaseRefName+":"+baseRef,
 		"+refs/heads/"+pr.HeadRefName+":"+headRef); err != nil {
 		return "", "", nil, fmt.Errorf("fetching PR #%d and %s from %s: %w", pr.Number, pr.BaseRefName, remote, err)
@@ -453,9 +451,7 @@ func fetchPR(ctx context.Context, dir, remote string, pr github.PR) (head, base 
 // its new commit m.base.
 func fetchBase(ctx context.Context, m *mergeSetup) error {
 	baseRef := "refs/remotes/" + m.remote + "/" + m.pr.BaseRefName
-	fctx, cancel := context.WithTimeout(ctx, fetchTimeout)
-	defer cancel()
-	if _, err := gitWith(fctx, m.dir, fetchEnv(ctx, m.dir), "fetch", "--quiet", "--no-tags", m.remote,
+	if err := fetch(ctx, m.dir, m.remote,
 		"+refs/heads/"+m.pr.BaseRefName+":"+baseRef); err != nil {
 		return fmt.Errorf("fetching %s from %s again: %w; nothing was merged", m.pr.BaseRefName, m.remote, err)
 	}
