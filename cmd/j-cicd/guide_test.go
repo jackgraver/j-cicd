@@ -18,7 +18,7 @@ var guideMustMention = []string{
 	"check", "build", "deploy", "merge", "rollback", "add", "remove", "list", "history", "logs", "cancel",
 	"init", "ui", "version", "guide",
 	"--plan", "-o", "-v", "-q", "--push", "--commit", "--ref", "--deploy", "--method", "--with",
-	"--tail", "--stage", "--grep", "--raw", "-f", "-n", "--checks", "--short",
+	"--tail", "--stage", "--grep", "--raw", "-f", "-n", "--checks", "--short", "--json",
 }
 
 // mentioned reports whether the guide names w as a command or flag: as a
@@ -70,6 +70,9 @@ func TestGuideCoversEveryCommand(t *testing.T) {
 }
 
 func TestGuideCommand(t *testing.T) {
+	if err := guideDoc().Check(); err != nil {
+		t.Error(err)
+	}
 	out, _, err := dispatch(t, "guide")
 	if err != nil || !strings.Contains(out, "## Short version") {
 		t.Fatalf("guide: %v\n%s", err, out)

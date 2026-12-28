@@ -86,6 +86,7 @@ func newApp(stdout, stderr io.Writer) (*cli.App[*invocation], error) {
 		Intro:  "j-cicd-agent - roll out images and files pushed by j-cicd on this host",
 		Outro:  "Config: --config, else $" + configEnv + ", else " + agent.DefaultConfigFile + ".",
 		Stdout: stdout, Stderr: stderr,
+		NoGuide: "j-cicd runs it on the deploy host; AI agents use j-cicd and its guide",
 		Shared: func(c *command, call *cli.Call) (*invocation, []any) {
 			inv := &invocation{Call: call}
 			if c.Shared&sharedConfig != 0 {
