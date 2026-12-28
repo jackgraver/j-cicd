@@ -13,8 +13,8 @@ import (
 const lockRefError = "error: cannot lock ref 'refs/remotes/origin/main': is at 641e6eeb but expected 2b4b3e32"
 
 // fakeFetches puts a git on PATH whose first failures fetches fail with
-// message. The returned function counts the fetches made.
-func fakeFetches(t *testing.T, failures int, message string) func() int {
+// message.
+func fakeFetches(t *testing.T, failures int, message string) (fetchCount func() int) {
 	t.Helper()
 	bin := t.TempDir()
 	calls := filepath.Join(bin, "calls")

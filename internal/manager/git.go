@@ -24,27 +24,25 @@ func fetchEnv(ctx context.Context, dir string) []string {
 	return []string{"GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=30"}
 }
 
-// fetchTimeout bounds a fetch, retries included, so an unreachable remote
-// fails the run rather than hanging it.
-const fetchTimeout = 2 * time.Minute
-
 const (
+	// fetchTimeout covers all of a fetch's attempts together.
+	fetchTimeout    = 2 * time.Minute
 	fetchAttempts   = 5
 	fetchRetryPause = 200 * time.Millisecond
 )
 
-// fetch fetches refspecs from remote into the repository containing dir. Git
-// fails a fetch when another one (a merge's deploy, a person, an agent in
-// another worktree) updates the same ref while it runs, so that is retried.
+// fetch retries when git fails because another fetch (a merge's deploy, a
+// person, an agent in another worktree) updated the same ref meanwhile.
 func fetch(ctx context.Context, dir, remote string, refspecs ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
-	// Untranslated messages: this and resolveRelease match on their text.
+	// Untranslated, as this and resolveRelease match on git's messages.
 	env := append(fetchEnv(ctx, dir), "LC_ALL=C")
 	args := append([]string{"fetch", "--quiet", "--no-tags", remote}, refspecs...)
 	for attempt := 1; ; attempt++ {
 		_, err := gitWith(ctx, dir, env, args...)
-		if err == nil || attempt == fetchAttempts || !strings.Contains(err.Error(), "cannot lock ref") {
+		lostRefRace := err != nil && strings.Contains(err.Error(), "cannot lock ref")
+		if !lostRefRace || attempt == fetchAttempts {
 			return err
 		}
 		select {
