@@ -146,6 +146,11 @@ Checks are recorded as runs of kind `check`, but left out of `list`, the
 dashboard, `logs <name>` and `history` (unless `--checks`), so a project's
 latest run is always its latest release; `logs <run-id>` reads one.
 
+`J_CICD_STEP_SHELL` in j-cicd's environment names a program to run every
+step with instead of `sh`, called as `<program> -c '<command>'`. A sandbox
+such as j-box sets it. `deploy.run`, `deploy.rollback`, image builds and the
+deploy itself don't go through it.
+
 ### Steps that run at the same time
 
 Consecutive steps with the same `group:` in the config run concurrently

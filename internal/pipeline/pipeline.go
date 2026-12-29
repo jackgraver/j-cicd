@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -324,6 +325,18 @@ func (p *Pipeline) reuse(step *config.Step) StepReuse {
 	return p.opts.Reuse(step)
 }
 
+// StepShellEnv names the program that runs steps instead of sh. It is called
+// as sh would be, with -c and the command. A sandbox sets it, so that merging
+// or deploying doesn't run a repo's scripts with more access than the caller.
+const StepShellEnv = "J_CICD_STEP_SHELL"
+
+func stepShell() string {
+	if s := os.Getenv(StepShellEnv); s != "" {
+		return s
+	}
+	return "sh"
+}
+
 // runStep runs one step's command through runner, logging it to logger.
 func (p *Pipeline) runStep(ctx context.Context, cfg *config.Config, step *config.Step, runner execx.CommandRunner, logger *log.Logger) error {
 	dir := p.projectDir
@@ -332,7 +345,7 @@ func (p *Pipeline) runStep(ctx context.Context, cfg *config.Config, step *config
 	}
 	logger.Printf("[%s] %s", step.Name, step.Run)
 	timeout := cfg.StepTimeout(step, DefaultTimeout)
-	if err := execOn(ctx, runner, timeout, dir, "sh", "-c", step.Run); err != nil {
+	if err := execOn(ctx, runner, timeout, dir, stepShell(), "-c", step.Run); err != nil {
 		return stageErr(KindStep, step.Name, err, "step %q failed: %v", step.Name, err)
 	}
 	return nil
