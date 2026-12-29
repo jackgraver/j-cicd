@@ -126,3 +126,17 @@ func TestPlanCommandDeploy(t *testing.T) {
 		t.Errorf("plan.Deploy = %+v, problems %v", d, plan.Problems)
 	}
 }
+
+// Only the steps go through the step shell: it keeps a repo's scripts in a
+// sandbox, while a deploy needs the caller's own access.
+func TestStepShellRunsTheSteps(t *testing.T) {
+	t.Setenv(StepShellEnv, "/opt/sandbox")
+	runner := &fakeRunner{}
+	cfg := commandConfig(t, &config.Deploy{Run: "npx wrangler deploy"})
+	if _, err := commandPipeline(runner, Options{Push: true, Deploy: true}).Run(context.Background(), cfg); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !slices.Contains(runner.calls, "/opt/sandbox -c make test") || !slices.Contains(runner.calls, "sh -c npx wrangler deploy") {
+		t.Errorf("commands = %q", runner.calls)
+	}
+}
