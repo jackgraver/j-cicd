@@ -127,7 +127,7 @@ func stageList(run store.Run) string {
 
 // The steps run on the PR merged into origin's current main, with the
 // merged config, and only then is the PR merged on GitHub, pinned to the
-// tested head. Nothing local moves.
+// tested head. Local main isn't checked out, so it doesn't move.
 func TestMergeTestsTheMergeResultThenMerges(t *testing.T) {
 	st, target, origin, mainRev := remoteRepo(t)
 	pr := openPR(t, origin, 7, map[string]string{"pr.txt": "from the PR\n"})

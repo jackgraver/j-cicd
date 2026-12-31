@@ -41,7 +41,7 @@ const (
 // since: the base branch must still be at the commit tested against, and
 // the PR's head at the commit tested (gh's --match-head-commit). A base
 // that moved is fetched and tested again, up to maxBaseRetries times. The
-// project directory, its checkout and local branches are never touched.
+// project directory is only touched after the merge, by updateLocalBranch.
 // Merges of one project run one at a time (see waitForMergeTurn); a
 // deploy after the merge isn't part of it. The steps of the projects in
 // opts.With run on the same merge, after t's own.
@@ -84,6 +84,9 @@ func Merge(ctx context.Context, st *store.Store, t Target, number int, method st
 			err := tryMerge(ctx, st, t.Name, m, method, opts, env)
 			var moved *baseMovedError
 			if !errors.As(err, &moved) || retries == maxBaseRetries {
+				if err == nil {
+					updateLocalBranch(ctx, m, env)
+				}
 				return err
 			}
 			// A merge from outside the queue (another machine, the GitHub
