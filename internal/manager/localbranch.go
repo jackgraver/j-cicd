@@ -25,8 +25,9 @@ func updateLocalBranch(ctx context.Context, m *mergeSetup, env *runEnv) {
 		return
 	}
 	// Killing git while it writes files would leave the checkout half
-	// updated and its index locked.
-	if _, err := gitWith(context.WithoutCancel(ctx), m.dir, quietDivergence, "merge", "--ff-only", "--quiet", upstream); err != nil {
+	// updated and its index locked. merge.autoStash would reapply conflicting
+	// changes with conflict markers and still succeed.
+	if _, err := gitWith(context.WithoutCancel(ctx), m.dir, quietDivergence, "merge", "--ff-only", "--no-autostash", "--quiet", upstream); err != nil {
 		reason := strings.Join(strings.Fields(err.Error()), " ")
 		env.warnf("PR #%d is merged, but local %s wasn't updated: %s", m.pr.Number, branch, reason)
 		return

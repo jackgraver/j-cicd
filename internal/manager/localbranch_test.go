@@ -61,6 +61,11 @@ func TestMergeKeepsLocalMainItCannotFastForward(t *testing.T) {
 		"file in the way": func(t *testing.T, dir string) {
 			write(t, filepath.Join(dir, "landed.txt"), "mine\n")
 		},
+		"conflicting edit with merge.autoStash on": func(t *testing.T, dir string) {
+			gitT(t, dir, "config", "merge.autoStash", "true")
+			write(t, filepath.Join(dir, "landed.txt"), "mine\n")
+			gitT(t, dir, "add", "landed.txt")
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var before, status string
