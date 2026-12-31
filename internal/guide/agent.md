@@ -233,7 +233,7 @@ every merge. It:
    stop the waiting;
 3. fetches the PR's head and its base branch from the project's GitHub
    remote and merges them in a throwaway checkout (stage `merge trial`); the
-   project directory and its branches are never touched, so don't pull
+   project directory and its branches aren't touched, so don't pull
    first;
 4. runs the merged config's `steps:` in the merged tree, like `check` (no
    `steps:` fails the trial: there would be nothing to test);
@@ -242,7 +242,11 @@ every merge. It:
    moved (a merge from elsewhere landed meanwhile), that `merge github` stage fails
    and the trial and steps run once more on the new base, merging if they
    pass; a conflict with it fails the trial. A base that moves again, or a
-   push to the PR, fails with nothing merged: run it again.
+   push to the PR, fails with nothing merged: run it again;
+6. fast-forwards the project directory to the merged base branch, if that
+   branch is checked out there, so don't pull afterwards either. Local
+   commits, or changes to the files it would update, are left alone: the
+   merge still succeeds, with a warning that the local branch wasn't updated.
 
 A repository can hold several projects (`app/` and `agent/`, each registered
 with its own config), and `merge <name>` runs only `<name>`'s steps. When the

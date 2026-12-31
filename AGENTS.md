@@ -400,7 +400,8 @@ leaves builds running, and CLI-started runs show up in it too.
     plan, `rollbackplan.go` is `rollback --plan`, `merge.go` and
     `mergeplan.go` are `merge` and its plan (PR checks through
     `internal/github`, a trial merge in a throwaway worktree, `gh pr merge
-    --match-head-commit`, the merge lock), `siblings.go` finds the other
+    --match-head-commit`, the merge lock), `localbranch.go` fast-forwards
+    the project's checkout after a merge, `siblings.go` finds the other
     registered projects of the PR's repository (`merge --with`, and the
     warning for one the PR changes), `background.go` is `Launch` (detached
     background run) and `Cancel`.
